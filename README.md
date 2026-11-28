@@ -8,10 +8,9 @@
 
 Poksu is a small, fast, fullscreen 2D arcade game made with [Bevy](https://bevyengine.org/).
 You are a googly-eyed yellow ball with a lot of momentum. Angry red balls (and, later, some much
-bigger ones) are trying to shove you into the edges of the screen. Shove them first.
+bigger ones) are trying to shove you into the edges of the screen. 
 
-Everything runs on real physics: you steer by thrusting, and balls bounce, collide and fly off
-each other at full speed. Hit hard enough and things get violent.
+You just gather momentum and smash your adversaries to wall.
 
 ## How to play
 
