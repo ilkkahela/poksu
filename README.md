@@ -1,6 +1,6 @@
 # Poksu
 
-**Knock them into the walls before they knock you.**
+**Spiritual homage to old "Koules" game on Linux, Rust+Bevy.**
 
 [![Poksu: the yellow ball takes on two green bruisers and a pack of red balls on level 4](docs/screenshot-cropped.png)](docs/screenshot.png)
 
@@ -91,3 +91,7 @@ and tuning history.
 ## License
 
 [MIT](LICENSE) © 2026 Ilkka Hela
+
+## AI Disclaimer
+
+Project uses AI extensively
