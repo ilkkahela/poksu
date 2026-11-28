@@ -1,0 +1,25 @@
+[package]
+name = "poksu"
+version = "0.1.0"
+edition = "2024"
+description = "A small fullscreen 2D arcade game: knock the other balls into the walls before they knock you."
+license = "MIT"
+repository = "https://github.com/ilkkahela/poksu"
+
+[dependencies]
+# Only the 2D parts of Bevy: smaller build, faster compile.
+bevy = { version = "0.19.1", default-features = false, features = ["2d"] }
+# Random numbers, for powerup drops. Bevy already depends on it, so it costs no extra build time.
+fastrand = "2"
+
+# Compile our own code quickly, but optimize dependencies (Bevy) fully.
+# This keeps debug builds smooth without slowing down iteration.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
