@@ -20,42 +20,6 @@ You just gather momentum and smash your adversaries to wall.
 | Start / continue | Space or Enter | A (bottom button) |
 | Quit | Escape | |
 
-- **Walls hurt.** Every wall hit costs a life. You start with 5 and earn one more for every
-  level you clear. Each enemy goes down on its second wall hit.
-- **Ram hard.** Hit a red ball fast and you *smash* it: it flies off dazed and can't steer away
-  from the wall. A fiery trail behind you means you're going fast enough.
-- **Grab the plus balls.** Knocked-out enemies sometimes leave a powerup behind. Each one makes you
-  heavier and bigger: more mass and more punch.
-- **Use them against each other.** Red balls can't stand each other and pop violently apart when
-  they collide. A red ball that hits a heavy ball gets flung away, dazed.
-
-## The cast
-
-| | Who | What they do |
-|---|---|---|
-| 🟡 | **You** | Fast, heavy for your size, and the only one with googly eyes. |
-| 🔴 | **Red balls** | Quick and numerous, but light. Smash them into the walls. |
-| 🟢 | **Green balls** | Slow bruisers that win a pushing match and can't be smashed. Ram them at full thrust to jolt them away. |
-| 🔵 | **Turquoise ball** | The biggest and heaviest of all. Always drops a huge powerup. |
-| ✴️ | **Red shredder** | Spiky star that knocks out any enemy touching it. Throws you back like a wall does. |
-| 🟣 | **Gravity well** | Magenta spikes that pull every ball in, gently from afar and violently up close. Enemies get shredded; you get punched back out, minus a life. |
-
-When only heavy balls are left, fresh red balls materialize, so you can always find a powerup.
-
-## Eight levels
-
-1. Two red balls: learn to ram.
-2. Four red balls, and the powerups start to matter.
-3. A green ball joins in.
-4. Two green balls.
-5. The turquoise giant arrives.
-6. The red shredder appears: smash enemies into it.
-7. A gravity well pulls everything in.
-8. A stronger well and the shredder sit in opposite corners. Slip past them if you're quick.
-
-Clear all eight and you've beaten the game. Lose all your lives and the next run starts over from
-level 1.
-
 ## Building and running
 
 You need [Rust](https://www.rust-lang.org/tools/install) (stable, edition 2024). On Linux, Bevy
