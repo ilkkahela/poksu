@@ -1,8 +1,8 @@
 //! Meteor trail: a fiery tail behind a ball that's moving fast enough for a violent hit.
 //!
 //! At that speed, running into a ball kicks both apart extra hard (see `MIN_KICK_SPEED` in
-//! `physics.rs`), and a red ball also gets smashed (see `smash.rs`). So the trail tells the player:
-//! a hit now will count. Like a meteor burning through the sky, the ball sheds glowing embers that
+//! `physics.rs`), and a little faster (less for a powered-up ball) a red ball also gets smashed
+//! (see `smash.rs`). So the trail tells the player: a hit now will count. Like a meteor burning through the sky, the ball sheds glowing embers that
 //! glow orange and cool to dark red, shrinking away as they go: a thick, short, fiery tail.
 //! The faster the ball, the bigger the embers and the longer the tail. Purely for show.
 
@@ -14,7 +14,7 @@ use crate::physics::{Body, MIN_KICK_SPEED, PhysicsStep, Velocity};
 /// than frames, so the trail looks the same at any frame rate.
 const EMBER_SPACING: f32 = 4.0;
 /// How long an ember glows, in seconds. With the ball at full speed, this makes the tail
-/// about 1400 × 0.1 = 140 pixels long.
+/// about 1260 × 0.1 = 126 pixels long.
 const EMBER_LIFETIME_SECONDS: f32 = 0.1;
 /// Ember size when dropped, as a fraction of the ball's radius: from this just above
 /// `MIN_KICK_SPEED`

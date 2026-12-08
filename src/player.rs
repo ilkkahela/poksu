@@ -11,12 +11,12 @@ use crate::physics::{Body, PhysicsStep, Steering, Thruster};
 
 // Tuning knobs. Top speed is not set directly: it settles where
 // acceleration and drag balance out, at ACCELERATION / DRAG pixels per second.
-// Compared to a red ball (mass 0.83, top speed 800), the player is about 4.3× as heavy and 75% faster.
+// Compared to a red ball (mass 1.315, top speed 1056), the player is about 2.5× as heavy and 19% faster.
 const RADIUS: f32 = 18.0;
 /// The player's mass at the start of each level. Powerups raise it (see `powerups.rs`).
-pub const MASS: f32 = 3.6;
+pub const MASS: f32 = 3.24;
 /// Also marks the gravity well's danger zone (see `spikes.rs`).
-pub const ACCELERATION: f32 = 3500.0; // top speed 3500 / 2.5 = 1400 pixels per second
+pub const ACCELERATION: f32 = 3150.0; // top speed 3150 / 2.5 = 1260 pixels per second
 const DRAG: f32 = 2.5;
 const BOUNCINESS: f32 = 0.75;
 

@@ -1,35 +1,58 @@
-//! Reinforcements: when only heavy balls (green, turquoise) are left, new red balls materialize.
+//! Reinforcements: when only heavy balls (green, turquoise) are left, new enemies materialize.
 //!
 //! The heavy balls are hard to beat with a fresh yellow ball, and powerups only come from
-//! knocked-out enemies. So once the red balls are all gone and only heavy ones remain, after a short pause
-//! new red balls grow into the arena: at least one, at most `CAP_AT_START_MASS` (3) for a fresh
-//! yellow ball, and the cap grows in step with the yellow ball's mass (50% heavier, 50% more), so a
-//! powered-up player faces bigger waves. Each one grows in under a ring that closes in on it.
-//! They fight like any red ball, and like any red ball they may drop a powerup: a chance to bulk up
-//! before taking on the heavy balls. They count as enemies too, so to win, knock them out as well.
-//! Clear them out while a heavy ball still stands, and more will come.
+//! knocked-out enemies. So once the red balls are all gone and only heavy ones remain, after a
+//! short pause a wave of new red balls grows into the arena. The waves build up: the first brings
+//! at least one red ball, the second at least two, every later one at least three (`RED_WAVE_FLOORS`).
+//! At most `CAP_AT_START_MASS` (3) for a fresh yellow ball, and the cap grows in step with the
+//! yellow ball's mass (50% heavier, 50% more), so a powered-up player faces bigger waves. Each one grows in
+//! under a ring that closes in on it. They fight like any red ball, and like any red ball they
+//! may drop a powerup: a chance to bulk up before taking on the heavy balls. They count as enemies
+//! too, so to win, knock them out as well. Clear them out while a heavy ball still stands, and more
+//! will come.
+//!
+//! On levels with timed waves (see `levels.rs`), the waves don't wait for that after the first
+//! one: the next also comes when a random timer runs out, red balls left or not. And on levels
+//! with `red_waves_before_green`, once that many red waves have come, each wave brings a green
+//! ball instead, on the timer only: no more easy powerups.
+//!
+//! The field never fills up, though. A wave only tops the red balls up to the wave cap, and brings
+//! no green ball while `MAX_GREEN_REINFORCEMENTS` are still around. And waves only come while one
+//! of the level's own heavy balls stands: knock those out, and only the stragglers are left.
 
 use bevy::prelude::*;
 
-use crate::adversary::{self, Adversary, red_ball, red_ball_look};
+use crate::adversary::{self, RedBall, red_ball, red_ball_look};
 use crate::arena::Arena;
 use crate::game::GameState;
-use crate::heavy_balls::HeavyBall;
+use crate::heavy_balls::{self, HeavyBall, green_ball, green_ball_look};
+use crate::levels::{Level, LevelSetup};
 use crate::physics::{Body, PhysicsStep};
 use crate::player::{self, Player};
 use crate::spikes::Spikes;
 
 /// How long the heavy balls are left alone before red balls start to materialize, in seconds.
 const DELAY_SECONDS: f32 = 1.5;
-/// How many red balls materialize at a time: at least this many,
-const MIN_COUNT: usize = 1;
-/// and at most this many for a yellow ball at its starting mass. The cap grows in step with
-/// the yellow ball's mass: see `wave_cap`.
+/// How many red balls a red wave brings at least: the first wave 1, the second 2, and every later
+/// one 3 (asked for by the user: waves that build up). Never more than the cap, though: see
+/// `wave_size`.
+const RED_WAVE_FLOORS: [usize; 3] = [1, 2, 3];
+/// How many red balls materialize at a time at most, for a yellow ball at its starting mass. The
+/// cap grows in step with the yellow ball's mass: see `wave_cap`.
 const CAP_AT_START_MASS: f32 = 3.0;
-/// How long a red ball takes to materialize, in seconds. It can't be hit, and can't hit, until then.
+/// After the first wave, on levels with timed waves, the next one comes after a random wait
+/// between these two, in seconds (any length in between equally likely).
+const MIN_WAVE_INTERVAL: f32 = 5.0;
+const MAX_WAVE_INTERVAL: f32 = 10.0;
+/// A green wave brings this many green balls,
+const GREENS_PER_WAVE: usize = 1;
+/// but never more green reinforcements on the field than this. A green ball is a lot of trouble:
+/// without a cap they would pile up faster than the yellow ball can knock them out.
+const MAX_GREEN_REINFORCEMENTS: usize = 2;
+/// How long a new ball takes to materialize, in seconds. It can't be hit, and can't hit, until then.
 const MATERIALIZE_SECONDS: f32 = 0.8;
 
-/// New red balls appear at least this many pixels from the walls,
+/// New balls appear at least this many pixels from the walls,
 const WALL_CLEARANCE: f32 = 150.0;
 /// and, if there's room, at least this far from the player, the heavy balls, the spikes and each other.
 const BALL_CLEARANCE: f32 = 250.0;
@@ -39,101 +62,245 @@ const SPOT_TRIES: usize = 30;
 /// The ring around a materializing ball starts this many times the ball's radius away,
 /// and closes in on it as it grows.
 const RING_START_DISTANCE: f32 = 5.0;
-const RING_COLOR: Color = Color::srgb(1.0, 0.45, 0.35);
+/// A lighter shade of each ball's own color.
+const RED_RING_COLOR: Color = Color::srgb(1.0, 0.45, 0.35);
+const GREEN_RING_COLOR: Color = Color::srgb(0.5, 0.95, 0.55);
 
 pub struct ReinforcementsPlugin;
 
 impl Plugin for ReinforcementsPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(Countdown(Timer::from_seconds(
-            DELAY_SECONDS,
-            TimerMode::Once,
-        )))
-        .add_systems(
-            Update,
-            (
-                count_down_while_only_heavy_balls_are_left,
-                call_in_reinforcements.run_if(countdown_just_finished),
-                materialize,
-                draw_materializing_rings,
-            )
-                .chain()
-                .after(PhysicsStep)
-                .run_if(in_state(GameState::Playing)),
-        );
+        app.init_resource::<Waves>()
+            .add_systems(OnEnter(GameState::Playing), start_counting_waves)
+            .add_systems(
+                Update,
+                (
+                    count_down_to_next_wave,
+                    decide_on_wave.pipe(send_in_wave).run_if(wave_is_due),
+                    materialize,
+                    draw_materializing_rings,
+                )
+                    .chain()
+                    .after(PhysicsStep)
+                    .run_if(in_state(GameState::Playing)),
+            );
     }
 }
 
-/// A red ball still growing into the arena. When the timer runs out, it becomes a real red ball.
+/// A ball that came as a reinforcement (or is still materializing as one), and which kind.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+enum Reinforcement {
+    Red,
+    Green,
+}
+
+impl Reinforcement {
+    fn radius(self) -> f32 {
+        match self {
+            Reinforcement::Red => adversary::RADIUS,
+            Reinforcement::Green => heavy_balls::GREEN_RADIUS,
+        }
+    }
+
+    fn ring_color(self) -> Color {
+        match self {
+            Reinforcement::Red => RED_RING_COLOR,
+            Reinforcement::Green => GREEN_RING_COLOR,
+        }
+    }
+}
+
+/// A ball still growing into the arena. When the timer runs out, it becomes a real ball of its
+/// `Reinforcement` kind.
 #[derive(Component)]
 struct Materializing(Timer);
 
-/// Counts down from `DELAY_SECONDS` while the only enemies left are heavy balls.
+/// When the next wave comes, and how many came before it this round.
 #[derive(Resource)]
-struct Countdown(Timer);
+struct Waves {
+    /// How many waves have come this round.
+    called: usize,
+    /// Counts down from `DELAY_SECONDS` while the red balls are all gone.
+    countdown_without_reds: Timer,
+    /// From the first wave on, if the level has timed waves: counts down to the next wave, red
+    /// balls left or not. Every wave starts it over, with a new random length.
+    wave_timer: Timer,
+}
 
-/// Enemies already in the arena, and red balls on their way in.
-type EnemyOrArriving = Or<(With<Adversary>, With<Materializing>)>;
-
-fn count_down_while_only_heavy_balls_are_left(
-    time: Res<Time>,
-    mut countdown: ResMut<Countdown>,
-    enemies: Query<Has<HeavyBall>, EnemyOrArriving>,
-) {
-    let only_heavy_left = !enemies.is_empty() && enemies.iter().all(|is_heavy| is_heavy);
-
-    if only_heavy_left {
-        countdown.0.tick(time.delta());
-    } else {
-        // Start over: the next wait for reinforcements is a full one.
-        countdown.0.reset();
+impl Default for Waves {
+    fn default() -> Self {
+        Waves {
+            called: 0,
+            countdown_without_reds: Timer::from_seconds(DELAY_SECONDS, TimerMode::Once),
+            wave_timer: random_wave_timer(),
+        }
     }
 }
 
-fn countdown_just_finished(countdown: Res<Countdown>) -> bool {
-    countdown.0.just_finished()
+/// A new round: no waves yet.
+fn start_counting_waves(mut waves: ResMut<Waves>) {
+    *waves = Waves::default();
+}
+
+/// A wave timer of random length, between `MIN_WAVE_INTERVAL` and `MAX_WAVE_INTERVAL`.
+fn random_wave_timer() -> Timer {
+    let seconds = MIN_WAVE_INTERVAL.lerp(MAX_WAVE_INTERVAL, fastrand::f32());
+    Timer::from_seconds(seconds, TimerMode::Once)
+}
+
+/// The level's own heavy balls: not the ones that came as reinforcements.
+type LevelsOwnHeavyBall = (With<HeavyBall>, Without<Reinforcement>);
+/// Red balls in the arena, and any ball on its way in.
+type RedOrArriving = Or<(With<RedBall>, With<Materializing>)>;
+
+/// Runs the two waits for the next wave: the short one while the red balls are all gone (only
+/// before a red wave: green waves come on the timer alone), and from the first wave on, the timer.
+fn count_down_to_next_wave(
+    time: Res<Time>,
+    level: Res<Level>,
+    mut waves: ResMut<Waves>,
+    levels_own_heavy_balls: Query<(), LevelsOwnHeavyBall>,
+    reds_and_arriving: Query<(), RedOrArriving>,
+) {
+    // Reinforcements are there to help against the level's heavy balls: with those gone, no more.
+    if levels_own_heavy_balls.is_empty() {
+        return;
+    }
+
+    let setup = level.setup();
+    let next_is_red = next_wave_kind(waves.called, setup) == Reinforcement::Red;
+    if next_is_red && reds_and_arriving.is_empty() {
+        waves.countdown_without_reds.tick(time.delta());
+    } else {
+        // Start over: the next wait for reinforcements is a full one.
+        waves.countdown_without_reds.reset();
+    }
+
+    if setup.timed_waves && waves.called > 0 {
+        waves.wave_timer.tick(time.delta());
+    }
+}
+
+fn wave_is_due(waves: Res<Waves>) -> bool {
+    waves.countdown_without_reds.just_finished() || waves.wave_timer.just_finished()
+}
+
+/// Red, until the level's `red_waves_before_green` red waves have come; green after that.
+fn next_wave_kind(waves_called: usize, setup: &LevelSetup) -> Reinforcement {
+    match setup.red_waves_before_green {
+        Some(red_waves) if waves_called >= red_waves => Reinforcement::Green,
+        _ => Reinforcement::Red,
+    }
 }
 
 type BallOrSpikes = Or<(With<Body>, With<Spikes>)>;
 
-/// Some red balls start to materialize, in free spots around the arena.
-fn call_in_reinforcements(
-    arena: Res<Arena>,
+/// What a wave brings: this many balls of this kind.
+struct Wave {
+    kind: Reinforcement,
+    count: usize,
+}
+
+/// A wave is due: what it brings, or `None` if the field already has enough of its kind. Either
+/// way, the waits for the next one start over.
+fn decide_on_wave(
+    level: Res<Level>,
+    mut waves: ResMut<Waves>,
     player: Option<Single<&Body, With<Player>>>,
+    reinforcements: Query<&Reinforcement>,
+) -> Option<Wave> {
+    waves.countdown_without_reds.reset();
+    waves.wave_timer = random_wave_timer();
+
+    let kind = next_wave_kind(waves.called, level.setup());
+    let already_here = reinforcements
+        .iter()
+        .filter(|&&other| other == kind)
+        .count();
+    let player_mass = player.map_or(player::MASS, |body| body.mass);
+    let count = wave_size(kind, waves.called, player_mass, already_here);
+    if count == 0 {
+        // The field is full: no wave this time, and it doesn't count as one.
+        return None;
+    }
+
+    waves.called += 1;
+    Some(Wave { kind, count })
+}
+
+/// The wave's balls start to materialize, in free spots around the arena.
+fn send_in_wave(
+    In(wave): In<Option<Wave>>,
+    arena: Res<Arena>,
     balls_and_spikes: Query<&Transform, BallOrSpikes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut commands: Commands,
 ) {
-    // Spots to keep clear of: every ball already in the arena, the spikes, and each new red ball
+    let Some(Wave { kind, count }) = wave else {
+        return;
+    };
+
+    // Spots to keep clear of: every ball already in the arena, the spikes, and each new ball
     // as it's placed.
     let mut taken: Vec<Vec2> = balls_and_spikes
         .iter()
         .map(|transform| transform.translation.truncate())
         .collect();
 
-    let player_mass = player.map_or(player::MASS, |body| body.mass);
-
-    for _ in 0..fastrand::usize(MIN_COUNT..=wave_cap(player_mass)) {
+    for _ in 0..count {
         let spot = pick_free_spot(&arena, &taken);
         taken.push(spot);
 
-        commands.spawn((
+        let mut newcomer = commands.spawn((
+            kind,
             Materializing(Timer::from_seconds(MATERIALIZE_SECONDS, TimerMode::Once)),
-            red_ball_look(&mut meshes, &mut materials),
             // Starts at zero size and grows.
             Transform::from_translation(spot.extend(0.0)).with_scale(Vec3::new(0.0, 0.0, 1.0)),
             // If the round ends first, it never arrives.
             DespawnOnExit(GameState::Playing),
         ));
+        match kind {
+            Reinforcement::Red => newcomer.insert(red_ball_look(&mut meshes, &mut materials)),
+            Reinforcement::Green => newcomer.insert(green_ball_look(&mut meshes, &mut materials)),
+        };
     }
 }
 
+/// How many balls the next wave of this `kind` brings, after `waves_called` waves, with
+/// `already_here` of that kind already on the field (or on their way in): a random number of red
+/// balls from the wave's floor (see `red_wave_floor`) up to the wave cap, or `GREENS_PER_WAVE`
+/// green ones, but never more than the cap (red) or `MAX_GREEN_REINFORCEMENTS` (green) of that kind
+/// on the field. Zero if it's full.
+fn wave_size(
+    kind: Reinforcement,
+    waves_called: usize,
+    player_mass: f32,
+    already_here: usize,
+) -> usize {
+    let (wanted, most_on_field) = match kind {
+        Reinforcement::Red => {
+            let cap = wave_cap(player_mass);
+            let floor = red_wave_floor(waves_called).min(cap);
+            (fastrand::usize(floor..=cap), cap)
+        }
+        Reinforcement::Green => (GREENS_PER_WAVE, MAX_GREEN_REINFORCEMENTS),
+    };
+    wanted.min(most_on_field.saturating_sub(already_here))
+}
+
+/// The fewest red balls a wave brings after `waves_called` waves: see `RED_WAVE_FLOORS`. Red waves
+/// come before any green one, so `waves_called` counts the red waves before this one.
+fn red_wave_floor(waves_called: usize) -> usize {
+    let last = RED_WAVE_FLOORS.len() - 1;
+    RED_WAVE_FLOORS[waves_called.min(last)]
+}
+
 /// The most red balls one wave can bring: `CAP_AT_START_MASS` for a fresh yellow ball, growing in
-/// proportion to its mass, rounded to the nearest whole ball. Never below `MIN_COUNT`.
+/// proportion to its mass, rounded to the nearest whole ball. Never below one.
 fn wave_cap(player_mass: f32) -> usize {
     let cap = CAP_AT_START_MASS * player_mass / player::MASS;
-    (cap.round() as usize).max(MIN_COUNT)
+    (cap.round() as usize).max(1)
 }
 
 /// A random spot well inside the arena, away from all `taken` spots if one can be found.
@@ -159,16 +326,19 @@ fn pick_free_spot(arena: &Arena, taken: &[Vec2]) -> Vec2 {
 
 fn materialize(
     time: Res<Time>,
-    mut balls: Query<(Entity, &mut Materializing, &mut Transform)>,
+    mut balls: Query<(Entity, &mut Materializing, &Reinforcement, &mut Transform)>,
     mut commands: Commands,
 ) {
-    for (entity, mut materializing, mut transform) in &mut balls {
+    for (entity, mut materializing, &kind, mut transform) in &mut balls {
         if materializing.0.tick(time.delta()).is_finished() {
-            // Now it's a real red ball, at full size. It stays when the round ends, like the others.
-            commands
-                .entity(entity)
-                .remove::<(Materializing, DespawnOnExit<GameState>)>()
-                .insert(red_ball(transform.translation.truncate()));
+            // Now it's a real ball, at full size. It stays when the round ends, like the others.
+            let position = transform.translation.truncate();
+            let mut ball = commands.entity(entity);
+            ball.remove::<(Materializing, DespawnOnExit<GameState>)>();
+            match kind {
+                Reinforcement::Red => ball.insert(red_ball(position)),
+                Reinforcement::Green => ball.insert(green_ball(position)),
+            };
             continue;
         }
 
@@ -179,15 +349,18 @@ fn materialize(
     }
 }
 
-fn draw_materializing_rings(balls: Query<(&Materializing, &Transform)>, mut gizmos: Gizmos) {
-    for (materializing, transform) in &balls {
+fn draw_materializing_rings(
+    balls: Query<(&Materializing, &Reinforcement, &Transform)>,
+    mut gizmos: Gizmos,
+) {
+    for (materializing, kind, transform) in &balls {
         let progress = materializing.0.fraction();
-        let ring_distance = RING_START_DISTANCE.lerp(1.0, progress) * adversary::RADIUS;
+        let ring_distance = RING_START_DISTANCE.lerp(1.0, progress) * kind.radius();
 
         gizmos.circle_2d(
             transform.translation.truncate(),
             ring_distance,
-            RING_COLOR.with_alpha(progress),
+            kind.ring_color().with_alpha(progress),
         );
     }
 }
@@ -195,15 +368,68 @@ fn draw_materializing_rings(balls: Query<(&Materializing, &Transform)>, mut gizm
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::levels::LEVELS;
 
     #[test]
     fn wave_cap_grows_in_step_with_the_players_mass() {
         assert_eq!(wave_cap(player::MASS), 3);
-        // One small powerup (×1.2): 3.6 rounds to 4.
+        // 20% heavier: 3.6 rounds to 4.
         assert_eq!(wave_cap(player::MASS * 1.2), 4);
-        // One big powerup (×1.5): 4.5 rounds to 5.
+        // 50% heavier: 4.5 rounds to 5.
         assert_eq!(wave_cap(player::MASS * 1.5), 5);
         // Twice as heavy, twice as many.
         assert_eq!(wave_cap(player::MASS * 2.0), 6);
+    }
+
+    #[test]
+    fn red_waves_top_the_red_balls_up_to_the_cap() {
+        let red_wave = |waves_called, already_here| {
+            wave_size(Reinforcement::Red, waves_called, player::MASS, already_here)
+        };
+        // Random sizes: try plenty.
+        for _ in 0..100 {
+            let size = red_wave(0, 0);
+            assert!((1..=3).contains(&size), "size {size}");
+            assert!(red_wave(0, 2) <= 1);
+        }
+        assert_eq!(red_wave(0, 3), 0);
+        // The floor doesn't beat the cap: two red balls are still around, so the third wave
+        // brings only one more.
+        assert_eq!(red_wave(2, 2), 1);
+    }
+
+    #[test]
+    fn red_waves_build_up_from_one_ball_to_three() {
+        let red_wave = |waves_called| wave_size(Reinforcement::Red, waves_called, player::MASS, 0);
+        // Random sizes: try plenty.
+        for _ in 0..100 {
+            let first = red_wave(0);
+            let second = red_wave(1);
+            assert!((1..=3).contains(&first), "first wave {first}");
+            assert!((2..=3).contains(&second), "second wave {second}");
+            assert_eq!(red_wave(2), 3);
+            assert_eq!(red_wave(7), 3);
+        }
+        // A bigger yellow ball raises the cap, not the floor.
+        let big_wave = wave_size(Reinforcement::Red, 2, player::MASS * 2.0, 0);
+        assert!((3..=6).contains(&big_wave), "big wave {big_wave}");
+    }
+
+    #[test]
+    fn green_waves_bring_one_ball_until_the_field_has_enough() {
+        let green_wave =
+            |already_here| wave_size(Reinforcement::Green, 3, player::MASS, already_here);
+        assert_eq!(green_wave(0), 1);
+        assert_eq!(green_wave(1), 1);
+        assert_eq!(green_wave(2), 0);
+    }
+
+    #[test]
+    fn waves_turn_green_after_the_levels_red_waves() {
+        let level_4 = &LEVELS[3];
+        let level_5 = &LEVELS[4];
+        assert_eq!(next_wave_kind(10, level_4), Reinforcement::Red);
+        assert_eq!(next_wave_kind(2, level_5), Reinforcement::Red);
+        assert_eq!(next_wave_kind(3, level_5), Reinforcement::Green);
     }
 }

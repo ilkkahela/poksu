@@ -1,6 +1,7 @@
 //! Spikes: small spiky stars fixed in place that knock out any enemy touching them, whatever lives
 //! it has left. Which ones a level has depends on the level (see `levels.rs`): a red one above the
-//! middle (the "shredder"), and a magenta one below it that is also a gravity well: it pulls every
+//! middle (the "shredder"), and a magenta one below it that is also a gravity well (levels 8 and 9
+//! move them into opposite corners, and on level 9 both are gravity wells): it pulls every
 //! ball on the field toward itself, by the inverse-square law of
 //! real gravity. Far away that's a gentle drift; close in it gets violent, and past a ball's
 //! "point of no return" the pull beats the ball's own thrust and it's done for. Heavier balls have
@@ -35,7 +36,7 @@ const ABOVE_MIDDLE_POSITION: Vec2 = Vec2::new(0.0, 220.0);
 const BELOW_MIDDLE_POSITION: Vec2 = Vec2::new(0.0, -220.0);
 /// Spikes in a corner sit this far from both walls: wide gaps for the yellow ball to get past
 /// between them and a wall, even next to the level 8 gravity well (passing ~330 px from it, the
-/// pull is ~460 px/s², an eighth of yellow's thrust). 1.5 × the 250 px first tried, at the user's
+/// pull is ~460 px/s², a seventh of yellow's thrust). 1.5 × the 250 px first tried, at the user's
 /// request.
 const CORNER_INSET: f32 = 375.0;
 
@@ -135,7 +136,7 @@ pub struct Spikes;
 /// | distance | pull  | |
 /// |---------:|------:|-|
 /// |     1000 |    50 | a drift, anywhere on the field |
-/// |      300 |   560 | about a turquoise ball's thrust (600) |
+/// |      300 |   560 | a bit under a turquoise ball's thrust (660) |
 /// |      100 |  5000 | more than any thrust |
 /// |       30 | 55000 | violent |
 #[derive(Component)]
@@ -221,7 +222,7 @@ fn spawn_spikes(
     if let Some(place) = setup.red_shredder {
         commands.spawn(spikes(place, RED_SPIKE_COLOR, RED_CORE_COLOR));
     }
-    if let Some(well) = setup.gravity_well {
+    for well in setup.gravity_wells {
         commands.spawn((
             spikes(well.place, MAGENTA_SPIKE_COLOR, MAGENTA_CORE_COLOR),
             GravityWell {
@@ -664,7 +665,7 @@ mod tests {
 
     #[test]
     fn at_the_point_of_no_return_the_pull_matches_the_thrust() {
-        let turquoise_thrust = 600.0;
+        let turquoise_thrust = 660.0;
         let pull = WELL.pull_at(WELL.point_of_no_return(turquoise_thrust));
         assert!((pull - turquoise_thrust).abs() < 0.1, "pull {pull}");
     }

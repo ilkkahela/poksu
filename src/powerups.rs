@@ -35,9 +35,9 @@ impl PowerupKind {
     /// Picking it up multiplies the yellow ball's mass by this.
     fn mass_boost(self) -> f32 {
         match self {
-            PowerupKind::Heavier => 1.2,
-            PowerupKind::MuchHeavier => 1.5,
-            PowerupKind::Huge => 2.0,
+            PowerupKind::Heavier => 1.15,
+            PowerupKind::MuchHeavier => 1.375,
+            PowerupKind::Huge => 1.75,
         }
     }
 

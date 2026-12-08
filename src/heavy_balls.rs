@@ -1,14 +1,15 @@
 //! The heavy balls: big, slow bruisers on the adversaries' side. There are two kinds (how many of
 //! each a level has: see `levels.rs`):
-//! - **green** balls: one behind the red balls, or two flanking them, above and below;
-//! - one **turquoise** ball behind the red balls: even bigger, heavier and slower, and it always
-//!   drops a huge powerup when knocked out.
+//! - **green** balls: one behind the red balls, or two flanking them, above and below. Later in a
+//!   level, more may materialize as reinforcements (see `reinforcements.rs`);
+//! - **turquoise** balls: one behind the red balls, two on the last level. Even bigger, heavier and
+//!   slower, and each always drops a huge powerup when knocked out.
 //!
 //! They think like the red balls (see `adversary.rs`), but play differently:
 //! - They're much heavier than the yellow ball, so their hits shove the player hard, and the player
 //!   bounces off them instead of knocking them away.
-//! - They can't be smashed or dazed (see `smash.rs`): they're too big for that. A hard hit still
-//!   jolts them, though, and much harder when the yellow ball is thrusting into them.
+//! - A hard hit jolts them away (see `smash.rs`), much harder when the yellow ball is thrusting
+//!   into them. Only a far more violent hit than it takes to smash a red ball stuns them, too.
 //! - Head-on, they win a shoving match against a fresh yellow ball. Powerups turn that around.
 //! - Red balls hate them even more than each other: when one runs into a heavy ball, the red ball
 //!   is flung away and dazed, and the heavy ball recoils. Lure red balls into them to throw the red
@@ -26,9 +27,10 @@ use crate::face::Eyes;
 use crate::game::{GameState, Lives};
 use crate::levels::Level;
 use crate::physics::{Body, BodyHit, MIN_KICK_SPEED, PhysicsStep, Steering, Thruster, Velocity};
+use crate::player;
 use crate::powerups::{DropsPowerup, PowerupKind};
 use crate::random::standard_normal;
-use crate::smash::Dazed;
+use crate::smash::{Dazed, hit_energy};
 
 /// Everything that sets one kind of heavy ball apart.
 struct HeavyBallKind {
@@ -42,35 +44,43 @@ struct HeavyBallKind {
     drops_powerup: DropsPowerup,
     /// How strongly jolts and recoils move it: 1 for a green ball, less for heavier ones.
     knockback_scale: f32,
+    /// A hit from the yellow ball needs at least this much energy to stun it (see `smash.rs`).
+    stun_energy: f32,
 }
 
-// Compared to the player (radius 18, mass 3.6, top speed 1400): much bigger, 4.7× as heavy, and
-// much slower (top speed 850 / 2.5 = 340 pixels per second).
-// Shoving match: a green ball pushes with mass × acceleration = 16.8 × 850 = 14280, a fresh player
-// with only 3.6 × 3500 = 12600, so the green ball wins until the player is powered up
-// (one small powerup: 15120).
+// Compared to the player (radius 18, mass 3.24, top speed 1260): much bigger, 5.7× as heavy, and
+// much slower (top speed 1122 / 2.5 = 449 pixels per second; 20% quicker than the 935 / 2.5 it had).
+// Shoving match: a green ball pushes with mass × acceleration = 18.48 × 1122 ≈ 20730, a fresh
+// player with only 3.24 × 3150 ≈ 10210, so the green ball wins until the player has about twice
+// its starting mass (a huge powerup and a big one, ×1.75 × 1.375: 24560; a huge and a small one,
+// ×1.75 × 1.15: 20540, falls just short).
 const GREEN: HeavyBallKind = HeavyBallKind {
     radius: 30.0,
-    mass: 16.8,
-    acceleration: 850.0,
+    mass: 18.48,
+    acceleration: 1122.0,
     // Soft and heavy: it thuds rather than bounces.
     bounciness: 0.5,
     lives: 2,
     color: Color::srgb(0.25, 0.7, 0.3),
     drops_powerup: DropsPowerup {
-        chance: 0.4,
+        chance: 0.54,
         kind: PowerupKind::MuchHeavier,
     },
     knockback_scale: 1.0,
+    // A fresh yellow ball has to hit it at 1200 px/s to stun it: a full-speed charge.
+    // A red ball is smashed from about 404 px/s, with about a ninth of the energy.
+    stun_energy: hit_energy(player::MASS, 1200.0),
 };
 
-// Even bigger, heavier and slower than a green ball: 7.8× the player's mass, top speed
-// 600 / 2.5 = 240 pixels per second. Shoving force 28 × 600 = 16800: the player needs a big
-// powerup (×1.5: 18900) to out-push it. It's the reward, too: it always drops a huge powerup.
+// Even bigger, heavier and slower than a green ball: 12.8× the player's mass (35% more than the
+// 30.8 it had, for more punch), top speed 660 / 2.5 = 264 pixels per second. Shoving force
+// 41.58 × 660 ≈ 27440: the player needs about 2.7 times its starting mass to out-push it (a huge,
+// a big and a small powerup, ×1.75 × 1.375 × 1.15: 28240; or two huge ones, ×3.06: 31260).
+// It's the reward, too: it always drops a huge powerup.
 const TURQUOISE: HeavyBallKind = HeavyBallKind {
     radius: 40.0,
-    mass: 28.0,
-    acceleration: 600.0,
+    mass: 41.58,
+    acceleration: 660.0,
     bounciness: 0.4,
     lives: 2,
     color: Color::srgb(0.2, 0.8, 0.78),
@@ -78,24 +88,15 @@ const TURQUOISE: HeavyBallKind = HeavyBallKind {
         chance: 1.0,
         kind: PowerupKind::Huge,
     },
-    knockback_scale: 0.6,
+    // Moved less than a green ball, in proportion to its mass: 18.48 / 41.58.
+    knockback_scale: 0.44,
+    // A fresh yellow ball has to hit it at 1450 px/s: only a full-speed head-on charge does it.
+    // A powered-up yellow ball needs less speed for the same energy.
+    stun_energy: hit_energy(player::MASS, 1450.0),
 };
 
-/// Where green balls start, by how many a level has: a single one waits behind the red balls,
-/// two flank them, above and below.
-fn green_start_positions(count: usize) -> &'static [Vec2] {
-    const ONE_GREEN: [Vec2; 1] = [Vec2::new(600.0, 0.0)];
-    const TWO_GREENS: [Vec2; 2] = [Vec2::new(600.0, 300.0), Vec2::new(600.0, -300.0)];
-
-    match count {
-        0 => &[],
-        1 => &ONE_GREEN,
-        _ => &TWO_GREENS,
-    }
-}
-
-/// Behind the red balls (levels with a turquoise ball have two greens, so this spot is free).
-const TURQUOISE_START_POSITION: Vec2 = Vec2::new(620.0, 0.0);
+/// How big a green ball is, in pixels. A green reinforcement's materializing ring closes in on this.
+pub const GREEN_RADIUS: f32 = GREEN.radius;
 
 const DRAG: f32 = 2.5;
 
@@ -106,8 +107,8 @@ const FLING_SPEED: f32 = 1800.0;
 const RECOIL_SPEED: f32 = 600.0;
 
 /// When two heavy balls bump, each gets this much extra momentum (mass × pixels per second) away
-/// from the other. The same push moves a lighter ball more: a green ball (mass 16.8) pops off at
-/// 500 px/s and coasts about 200 px, the turquoise one (mass 28) at 300 px/s, about 120 px.
+/// from the other. The same push moves a lighter ball more: a green ball (mass 18.48) pops off at
+/// 455 px/s and coasts about 180 px, a turquoise one (mass 41.58) at 200 px/s, about 80 px.
 /// Red balls pop at 1500 px/s (see `adversary.rs`), so heavy balls jostle rather than fly.
 const POP_IMPULSE: f32 = 8400.0;
 
@@ -141,9 +142,11 @@ impl Plugin for HeavyBallsPlugin {
 pub struct HeavyBall {
     /// How strongly jolts and recoils move it: 1 for a green ball, less for heavier ones.
     pub knockback_scale: f32,
+    /// A hit from the yellow ball needs at least this much energy to stun it (see `smash.rs`).
+    pub stun_energy: f32,
 }
 
-/// The level's green and turquoise balls.
+/// The level's green and turquoise balls, where it wants them (see `levels.rs`).
 fn spawn_heavy_balls(
     level: Res<Level>,
     mut commands: Commands,
@@ -151,37 +154,69 @@ fn spawn_heavy_balls(
     mut materials: ResMut<Assets<ColorMaterial>>,
 ) {
     let setup = level.setup();
-    let greens = green_start_positions(setup.green_balls)
-        .iter()
-        .map(|&position| (&GREEN, position));
+    let greens = setup.green_balls.iter().map(|&position| (&GREEN, position));
     let turquoise = setup
-        .turquoise_ball
-        .then_some((&TURQUOISE, TURQUOISE_START_POSITION));
+        .turquoise_balls
+        .iter()
+        .map(|&position| (&TURQUOISE, position));
 
     for (kind, start_position) in greens.chain(turquoise) {
         commands.spawn((
-            Adversary,
-            HeavyBall {
-                knockback_scale: kind.knockback_scale,
-            },
-            Body {
-                radius: kind.radius,
-                mass: kind.mass,
-                drag: DRAG,
-                bounciness: kind.bounciness,
-            },
-            Thruster {
-                max_acceleration: kind.acceleration,
-            },
-            Lives(kind.lives),
-            kind.drops_powerup,
-            Eyes::Beady,
-            Mesh2d(meshes.add(Circle::new(kind.radius).mesh().resolution(64))),
-            // Each ball gets its own material, so a hit can darken just that one.
-            MeshMaterial2d(materials.add(kind.color)),
-            Transform::from_translation(start_position.extend(0.0)),
+            heavy_ball(kind, start_position),
+            heavy_ball_look(kind, &mut meshes, &mut materials),
         ));
     }
+}
+
+/// What makes a green ball a green ball at `position`: everything except its looks
+/// (see `green_ball_look`). Reinforcements turn into these (see `reinforcements.rs`).
+pub fn green_ball(position: Vec2) -> impl Bundle {
+    heavy_ball(&GREEN, position)
+}
+
+/// A green circle, with its own material.
+pub fn green_ball_look(
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
+) -> impl Bundle {
+    heavy_ball_look(&GREEN, meshes, materials)
+}
+
+/// A heavy ball of this `kind` at `position`, without its looks. The face is built when `Eyes`
+/// is added, sized from the `Body`.
+fn heavy_ball(kind: &HeavyBallKind, position: Vec2) -> impl Bundle {
+    (
+        Adversary,
+        HeavyBall {
+            knockback_scale: kind.knockback_scale,
+            stun_energy: kind.stun_energy,
+        },
+        Body {
+            radius: kind.radius,
+            mass: kind.mass,
+            drag: DRAG,
+            bounciness: kind.bounciness,
+        },
+        Thruster {
+            max_acceleration: kind.acceleration,
+        },
+        Lives(kind.lives),
+        kind.drops_powerup,
+        Eyes::Beady,
+        Transform::from_translation(position.extend(0.0)),
+    )
+}
+
+/// A circle in the kind's color. Each ball gets its own material, so a hit can darken just that one.
+fn heavy_ball_look(
+    kind: &HeavyBallKind,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<ColorMaterial>,
+) -> impl Bundle {
+    (
+        Mesh2d(meshes.add(Circle::new(kind.radius).mesh().resolution(64))),
+        MeshMaterial2d(materials.add(kind.color)),
+    )
 }
 
 /// Red balls, never heavy ones. Both queries below change `Velocity`, so Bevy needs to be told

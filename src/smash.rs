@@ -5,27 +5,42 @@
 //! The play this invites: hit a red ball hard, then chase it down and pin it against the wall
 //! before it comes to its senses. Hitting a dazed ball again keeps it dazed.
 //!
+//! "Hard enough" is measured in energy (see `hit_energy`), so a powered-up yellow ball smashes at a
+//! lower speed. A bigger yellow ball also sends the red one flying faster: the red ball's speed
+//! limit is raised for that flight, up to twice its usual one (see `knockout_speed_limit`).
+//!
 //! Dazed balls show it: little stars circle above their heads.
 //!
-//! Only red balls can be smashed. The heavy balls (green and turquoise) are too big to daze, but a
-//! hard hit still jolts them away, and a hit while thrusting into them (not just coasting) jolts
-//! them much harder. Slow shoves don't count, so they still win a head-on shoving match.
+//! Only red balls can be smashed. The heavy balls (green and turquoise) get jolted away by a hard
+//! hit instead, and much harder by a hit while thrusting into them (not just coasting). Slow shoves
+//! don't count, so they still win a head-on shoving match. Only a far more violent hit stuns them
+//! (dazes them, like a smashed red ball): each heavy ball has its own `HeavyBall::stun_energy`, and
+//! a powered-up yellow ball reaches it at a lower speed.
 
 use std::f32::consts::TAU;
 use std::time::Duration;
 
 use bevy::prelude::*;
 
-use crate::adversary::RedBall;
+use crate::adversary::{self, RedBall};
 use crate::heavy_balls::HeavyBall;
-use crate::physics::{Body, BodyHit, PhysicsStep, Steering, Velocity};
-use crate::player::Player;
+use crate::physics::{Body, BodyHit, PhysicsStep, SpeedLimit, Steering, Velocity};
+use crate::player::{self, Player};
 
-/// Hits slower than this (pixels per second) are just bumps: no knockback, no daze, no jolt.
-pub const MIN_SMASH_SPEED: f32 = 350.0;
+/// A hit from the yellow ball needs at least this much energy to smash a red ball: 33% more than
+/// a fresh yellow ball hitting at 350 px/s, which is what it used to take (the user asked for it,
+/// along with heavier, quicker red balls). A fresh yellow ball now needs about 404 px/s, one at
+/// double mass about 285.
+const SMASH_ENERGY: f32 = hit_energy(player::MASS, 350.0) * 1.33;
 /// A smashed red ball gets this fraction of the impact speed as extra speed away from the player,
 /// on top of the normal bounce.
 const KNOCKBACK: f32 = 0.8;
+/// A smashed red ball may fly faster than its usual speed limit (see `adversary::SPEED_LIMIT`):
+/// the limit grows in step with the yellow ball's mass, up to this many times the usual one.
+const MAX_KNOCKOUT_SPEED_FACTOR: f32 = 2.0;
+
+/// Hits slower than this (pixels per second) are just bumps for a heavy ball: no jolt.
+const MIN_JOLT_SPEED: f32 = 350.0;
 /// How long a smashed red ball can't steer.
 const DAZE_TIME: Duration = Duration::from_millis(1200);
 
@@ -59,7 +74,9 @@ impl Plugin for SmashPlugin {
             Update,
             (
                 smash_red_balls,
+                end_knockout_flights,
                 jolt_heavy_balls,
+                stun_heavy_balls,
                 wear_off_daze,
                 draw_dizzy_stars,
             )
@@ -73,7 +90,7 @@ fn set_star_line_width(mut gizmo_settings: ResMut<GizmoConfigStore>) {
     config.line.width = STAR_LINE_WIDTH;
 }
 
-/// A red ball that was just smashed: it can't steer until the timer runs out.
+/// A ball that was just smashed or stunned: it can't steer until the timer runs out.
 #[derive(Component)]
 pub struct Dazed(Timer);
 
@@ -86,36 +103,64 @@ impl Default for Dazed {
 
 fn smash_red_balls(
     mut body_hits: MessageReader<BodyHit>,
-    players: Query<(), With<Player>>,
-    mut red_balls: Query<(&mut Velocity, &mut Steering), With<RedBall>>,
+    players: Query<&Body, With<Player>>,
+    mut red_balls: Query<(&mut Velocity, &mut Steering, &mut SpeedLimit), With<RedBall>>,
     mut commands: Commands,
 ) {
     for hit in body_hits.read() {
-        // Too slow, or a ball still flying from an earlier hit: just a bounce (see `BodyHit`).
-        if hit.impact_speed < MIN_SMASH_SPEED || !hit.under_control {
+        // A ball still flying from an earlier hit just bounces: no extras on top (see `BodyHit`).
+        if !hit.under_control {
             continue;
         }
 
         let Some(PlayerHit {
+            player,
             other_ball: red_ball,
             away_from_player,
-            ..
         }) = PlayerHit::find(hit, |ball| players.contains(ball))
         else {
             continue;
         };
 
-        let Ok((mut velocity, mut steering)) = red_balls.get_mut(red_ball) else {
+        let Ok((mut velocity, mut steering, mut speed_limit)) = red_balls.get_mut(red_ball) else {
             continue;
         };
 
+        // Too soft a hit: just a bounce.
+        let player_mass = players.get(player).map_or(player::MASS, |body| body.mass);
+        if hit_energy(player_mass, hit.impact_speed) < SMASH_ENERGY {
+            continue;
+        }
+
         velocity.0 += away_from_player * KNOCKBACK * hit.impact_speed;
+        speed_limit.0 = knockout_speed_limit(player_mass);
 
         // Stop pushing right away; `chase_player` leaves dazed balls alone until they recover.
         steering.0 = Vec2::ZERO;
 
         // `try_insert`: the ball may be knocked out by a wall in this same frame.
         commands.entity(red_ball).try_insert(Dazed::default());
+    }
+}
+
+/// How fast a red ball smashed by a yellow ball of this mass may fly: its usual speed limit for a
+/// yellow ball at its starting mass, growing in step with the yellow ball's mass, up to
+/// `MAX_KNOCKOUT_SPEED_FACTOR` times that (asked for by the user: a big yellow ball sends red ones
+/// flying far faster than anything else can). Without the raise, nearly every full-speed smash
+/// ends up at the usual limit, however big the yellow ball.
+fn knockout_speed_limit(player_mass: f32) -> f32 {
+    let growth = (player_mass / player::MASS).clamp(1.0, MAX_KNOCKOUT_SPEED_FACTOR);
+    adversary::SPEED_LIMIT * growth
+}
+
+/// A smashed red ball's raised speed limit lasts only for the flight the smash started: once it
+/// has slowed down to its usual limit, that one applies again.
+fn end_knockout_flights(mut red_balls: Query<(&Velocity, &mut SpeedLimit), With<RedBall>>) {
+    for (velocity, mut speed_limit) in &mut red_balls {
+        // Only write when it changes, so other balls aren't marked as changed.
+        if speed_limit.0 > adversary::SPEED_LIMIT && velocity.length() <= adversary::SPEED_LIMIT {
+            speed_limit.0 = adversary::SPEED_LIMIT;
+        }
     }
 }
 
@@ -126,7 +171,7 @@ fn jolt_heavy_balls(
 ) {
     for hit in body_hits.read() {
         // Too slow, or a ball still flying from an earlier hit: just a bounce (see `BodyHit`).
-        if hit.impact_speed < MIN_SMASH_SPEED || !hit.under_control {
+        if hit.impact_speed < MIN_JOLT_SPEED || !hit.under_control {
             continue;
         }
 
@@ -152,6 +197,51 @@ fn jolt_heavy_balls(
 
         velocity.0 += away_from_player * jolt * hit.impact_speed;
     }
+}
+
+/// A hit from the yellow ball hard enough stuns a heavy ball: it gets dazed, like a smashed red one.
+fn stun_heavy_balls(
+    mut body_hits: MessageReader<BodyHit>,
+    players: Query<&Body, With<Player>>,
+    mut heavy_balls: Query<(&HeavyBall, &mut Steering)>,
+    mut commands: Commands,
+) {
+    for hit in body_hits.read() {
+        // A ball still flying from an earlier hit just bounces: no extras on top (see `BodyHit`).
+        if !hit.under_control {
+            continue;
+        }
+
+        let Some(PlayerHit {
+            player,
+            other_ball: heavy_ball,
+            ..
+        }) = PlayerHit::find(hit, |ball| players.contains(ball))
+        else {
+            continue;
+        };
+
+        let Ok((heavy, mut steering)) = heavy_balls.get_mut(heavy_ball) else {
+            continue;
+        };
+
+        let player_mass = players.get(player).map_or(0.0, |body| body.mass);
+        if hit_energy(player_mass, hit.impact_speed) < heavy.stun_energy {
+            continue;
+        }
+
+        // Stop pushing right away; `chase_player` leaves dazed balls alone until they recover.
+        steering.0 = Vec2::ZERO;
+
+        // `try_insert`: the ball may be knocked out by a wall in this same frame.
+        commands.entity(heavy_ball).try_insert(Dazed::default());
+    }
+}
+
+/// How hard the yellow ball hits: its kinetic energy at the impact speed, ½ × mass × speed².
+/// Measured this way, a heavier (powered-up) yellow ball needs less speed for the same hit.
+pub const fn hit_energy(player_mass: f32, impact_speed: f32) -> f32 {
+    0.5 * player_mass * impact_speed * impact_speed
 }
 
 /// A `BodyHit` between the player and some other ball.
@@ -225,5 +315,30 @@ fn draw_dizzy_stars(
                 STAR_COLOR,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fresh_yellow_ball_needs_a_third_more_energy_to_smash_than_it_used_to() {
+        // It used to take 350 px/s; now about 350 × √1.33 ≈ 404.
+        assert!(hit_energy(player::MASS, 400.0) < SMASH_ENERGY);
+        assert!(hit_energy(player::MASS, 405.0) >= SMASH_ENERGY);
+        // Twice as heavy, it smashes even at 300 px/s.
+        assert!(hit_energy(player::MASS * 2.0, 300.0) >= SMASH_ENERGY);
+    }
+
+    #[test]
+    fn a_bigger_yellow_ball_sends_red_ones_flying_faster_up_to_twice_the_usual_limit() {
+        let times_usual =
+            |mass_factor| knockout_speed_limit(player::MASS * mass_factor) / adversary::SPEED_LIMIT;
+        assert!((times_usual(1.0) - 1.0).abs() < 1e-4);
+        assert!((times_usual(1.5) - 1.5).abs() < 1e-4);
+        assert!((times_usual(2.0) - 2.0).abs() < 1e-4);
+        // No further than that, however big.
+        assert!((times_usual(3.0) - 2.0).abs() < 1e-4);
     }
 }

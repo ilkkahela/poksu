@@ -20,7 +20,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::adversary::Adversary;
-use crate::levels::{LEVELS, Level, PlayerLives, award_extra_life};
+use crate::levels::{LEVELS, LIVES_PER_CLEARED_LEVEL, Level, PlayerLives, award_extra_lives};
 use crate::physics::{Body, PhysicsStep, WallHit};
 use crate::player::Player;
 use crate::powerups::DropsPowerup;
@@ -33,7 +33,7 @@ use crate::spikes::Shredded;
 const GET_READY_TIME: Duration = Duration::from_secs(1);
 
 /// After a hit, a ball can't lose another life for this long.
-const RECOVERY_TIME: Duration = Duration::from_millis(700);
+const RECOVERY_TIME: Duration = Duration::from_millis(1050);
 const BLINKS_PER_SECOND: f32 = 8.0;
 /// Each time an adversary loses a life, its color moves this fraction of the way toward black.
 /// 0.3 keeps a red ball clearly red, just darker.
@@ -83,7 +83,7 @@ impl Plugin for GamePlugin {
             .add_systems(OnEnter(GameState::GetReady), show_level_intro)
             .add_systems(
                 OnEnter(GameState::Won),
-                show_win_message.after(award_extra_life),
+                show_win_message.after(award_extra_lives),
             )
             .add_systems(OnEnter(GameState::Lost), show_loss_message)
             .add_systems(OnExit(GameState::Won), clear_arena)
@@ -309,7 +309,7 @@ fn spawn_message(commands: &mut Commands, text: String, font_size: f32, state: &
     ));
 }
 
-/// "Level cleared", with the time it took. Runs after the extra life is awarded, so it can show it.
+/// "Level cleared", with the time it took. Runs after the extra lives are awarded, so it can show them.
 fn show_win_message(
     time: Res<Time>,
     round_start: Res<RoundStartSeconds>,
@@ -329,7 +329,7 @@ fn show_win_message(
     } else {
         format!(
             "Level {} cleared in {seconds:.1} s!\n\
-             Extra life: {} lives\nSpace: level {}    Esc: quit",
+             +{LIVES_PER_CLEARED_LEVEL} lives, now {}\nSpace: level {}    Esc: quit",
             level.0,
             player_lives.0,
             level.0 + 1
