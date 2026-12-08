@@ -58,10 +58,6 @@ From level 5, after five waves of red balls, green ones come instead.
 9. Both spikes are gravity wells now, and there are two turquoise giants.
 10. Level 9 once more, for the final round.
 
-[![Poksu: the yellow ball takes on two green bruisers and a pack of red balls on level 4](docs/screenshot-cropped.png)](docs/screenshot.png)
-
-<sub>Level 4. Click for the full screen.</sub>
-
 Clear all ten and you've beaten the game. Lose all your lives and the next run starts over from
 level 1.
 
