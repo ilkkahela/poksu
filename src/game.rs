@@ -1,10 +1,11 @@
 //! The rules: balls lose a life when they hit a wall, and a round (one level, see `levels.rs`)
 //! ends when one side is gone.
 //!
-//! - The player starts a run with 5 lives, and carries what's left from level to level, plus one
+//! - The player starts a run with 5 lives, and carries what's left from level to level, plus three
 //!   for every cleared level. Out of lives: game over, and the next run starts at level 1.
 //! - Each adversary (red, green and turquoise balls) has 2 lives: the first hit only darkens it,
-//!   the second finishes it. When all adversaries are gone, the level is cleared.
+//!   the second finishes it. One in a thinking cap takes a hit more: the first only knocks the
+//!   cap off (see `thinking_caps.rs`). When all adversaries are gone, the level is cleared.
 //! - After a wall hit that isn't fatal, the ball blinks for a moment, and further wall hits don't count.
 //! - Touching spikes (see `spikes.rs`) knocks an adversary out at once, blinking or not. The player
 //!   is thrown back out instead, for one life, like a wall hit.
@@ -25,6 +26,7 @@ use crate::physics::{Body, PhysicsStep, WallHit};
 use crate::player::Player;
 use crate::powerups::DropsPowerup;
 use crate::spikes::Shredded;
+use crate::thinking_caps::ThinkingCap;
 
 /// The level's intro text stays up at least this long before a key press starts the level.
 /// Besides keeping a key held from the last round from skipping it, it gives the window time to
@@ -107,7 +109,8 @@ pub enum GameState {
 #[derive(Component)]
 pub struct Lives(pub u32);
 
-/// Sent when a ball loses a life (against a wall or on spikes), so it can explode (see `explosions.rs`).
+/// Sent when a ball loses a life (against a wall or on spikes), or its thinking cap, so it can
+/// explode (see `explosions.rs`).
 #[derive(Message)]
 pub struct LifeLost {
     pub position: Vec2,
@@ -139,7 +142,8 @@ struct Recovering(Timer);
 
 /// What losing a life needs to know about a ball: its lives, where and how big it is (for the
 /// explosion), its material (to darken an adversary), what powerup it may drop, whether it's an
-/// adversary (to count knockouts), and whether it's still recovering from a wall hit.
+/// adversary (to count knockouts), whether it's still recovering from a wall hit, and whether it
+/// wears a thinking cap (that takes the hit instead).
 type DamageableBall = (
     &'static mut Lives,
     &'static Transform,
@@ -148,6 +152,7 @@ type DamageableBall = (
     Option<&'static DropsPowerup>,
     Has<Adversary>,
     Has<Recovering>,
+    Has<ThinkingCap>,
 );
 
 /// How much a hit takes.
@@ -174,8 +179,16 @@ fn lose_lives(
 
     for (ball, damage) in wall_damage.chain(spike_damage) {
         // Balls without lives don't take damage.
-        let Ok((mut lives, transform, body, material, drops_powerup, is_adversary, recovering)) =
-            balls.get_mut(ball)
+        let Ok((
+            mut lives,
+            transform,
+            body,
+            material,
+            drops_powerup,
+            is_adversary,
+            recovering,
+            wears_thinking_cap,
+        )) = balls.get_mut(ball)
         else {
             continue;
         };
@@ -188,6 +201,8 @@ fn lose_lives(
 
         match damage {
             Damage::OneLife if recovering => continue,
+            // The thinking cap takes the hit: it's knocked off, and the ball keeps its lives.
+            Damage::OneLife if wears_thinking_cap => {}
             Damage::OneLife => lives.0 -= 1,
             Damage::AllLives => lives.0 = 0,
         }
@@ -213,7 +228,10 @@ fn lose_lives(
 
         // Survived: an adversary looks a bit battered. The yellow ball always stays yellow (the
         // user asked for it): its lives are in the HUD. Both blink for a moment.
-        if is_adversary && let Some(mut material) = materials.get_mut(&material.0) {
+        if wears_thinking_cap {
+            // Not battered yet: it's a regular ball now, in its regular color (see `thinking_caps.rs`).
+            commands.entity(ball).remove::<ThinkingCap>();
+        } else if is_adversary && let Some(mut material) = materials.get_mut(&material.0) {
             material.color = material.color.mix(&Color::BLACK, DAMAGE_DARKENING);
         }
         commands

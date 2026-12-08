@@ -2,9 +2,9 @@
 
 **Knock them into the walls before they knock you.**
 
-[![Poksu: the yellow ball takes on two green bruisers and a pack of red balls on level 4](docs/screenshot-cropped.png)](docs/screenshot.png)
+![Poksu: five seconds of level 8, with smashes, explosions and a red ball knocked into the gravity well](docs/level8_gameplay.webp)
 
-<sub>Level 4. Click for the full screen.</sub>
+<sub>Level 8: five seconds of real gameplay.</sub>
 
 Poksu is a small, fast, fullscreen 2D arcade game made with [Bevy](https://bevyengine.org/).
 You are a googly-eyed yellow ball with a lot of momentum. Angry red balls (and, later, some much
@@ -21,8 +21,8 @@ each other at full speed. Hit hard enough and things get violent.
 | Start / continue | Space or Enter | A (bottom button) |
 | Quit | Escape | |
 
-- **Walls hurt.** Every wall hit costs a life. You start with 5 and earn one more for every
-  level you clear. Each enemy goes down on its second wall hit.
+- **Walls hurt.** Every wall hit costs a life. You start with 5 and earn three more for every
+  level you clear. Each enemy goes down on its second wall hit (third if it wears a thinking cap).
 - **Ram hard.** Hit a red ball fast and you *smash* it: it flies off dazed and can't steer away
   from the wall. A fiery trail behind you means you're going fast enough.
 - **Grab the plus balls.** Knocked-out enemies sometimes leave a powerup behind. Each one makes you
@@ -40,21 +40,29 @@ each other at full speed. Hit hard enough and things get violent.
 | 🔵 | **Turquoise ball** | The biggest and heaviest of all. Always drops a huge powerup. |
 | ✴️ | **Red shredder** | Spiky star that knocks out any enemy touching it. Throws you back like a wall does. |
 | 🟣 | **Gravity well** | Magenta spikes that pull every ball in, gently from afar and violently up close. Enemies get shredded; you get punched back out, minus a life. |
+| 🎓 | **Thinking caps** | From level 5, some enemies wear a mortarboard. They're brighter and take an extra hit, and they plan: they cut you off, meet you head-on, punch, and learn your habits. Now and then one bluffs. |
 
 When only heavy balls are left, fresh red balls materialize, so you can always find a powerup.
+From level 5, after five waves of red balls, green ones come instead.
 
-## Eight levels
+## Ten levels
 
 1. Two red balls: learn to ram.
 2. Four red balls, and the powerups start to matter.
 3. A green ball joins in.
 4. Two green balls.
-5. The turquoise giant arrives.
+5. The turquoise giant arrives, and the first enemies in thinking caps.
 6. The red shredder appears: smash enemies into it.
 7. A gravity well pulls everything in.
 8. A stronger well and the shredder sit in opposite corners. Slip past them if you're quick.
+9. Both spikes are gravity wells now, and there are two turquoise giants.
+10. Level 9 once more, for the final round.
 
-Clear all eight and you've beaten the game. Lose all your lives and the next run starts over from
+[![Poksu: the yellow ball takes on two green bruisers and a pack of red balls on level 4](docs/screenshot-cropped.png)](docs/screenshot.png)
+
+<sub>Level 4. Click for the full screen.</sub>
+
+Clear all ten and you've beaten the game. Lose all your lives and the next run starts over from
 level 1.
 
 ## Building and running

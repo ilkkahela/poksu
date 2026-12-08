@@ -1,5 +1,5 @@
-//! Levels: nine of them, each adding one new kind of trouble, from two red balls up to two
-//! intense gravity wells.
+//! Levels: ten of them, each adding one new kind of trouble, from two red balls up to two
+//! intense gravity wells, and enemies in thinking caps from level 5 on, more and more of them.
 //!
 //! A run starts at level 1 with `STARTING_LIVES` for the yellow ball. Every cleared level gives
 //! `LIVES_PER_CLEARED_LEVEL` more, and the lives left carry over to the next level (powerups
@@ -19,8 +19,9 @@ use crate::spikes::SpikesPlace;
 
 /// The yellow ball's lives at the start of a run.
 const STARTING_LIVES: u32 = 5;
-/// Lives earned by clearing a level, on top of the ones left (the user asked for 2, up from 1).
-pub const LIVES_PER_CLEARED_LEVEL: u32 = 2;
+/// Lives earned by clearing a level, on top of the ones left (the user asked for 3: it was 1, then 2,
+/// then 3, briefly 5, and back to 3).
+pub const LIVES_PER_CLEARED_LEVEL: u32 = 3;
 
 /// What's on the field in one level.
 pub struct LevelSetup {
@@ -37,6 +38,9 @@ pub struct LevelSetup {
     /// `reinforcements.rs`). `None`: they stay red. Green waves only come on the timer, so a
     /// level with them needs `timed_waves`.
     pub red_waves_before_green: Option<usize>,
+    /// The share of enemies (0 to 1) in thinking caps (see `thinking_caps.rs`): of the level's own
+    /// (rounded to whole balls), and the chance for each reinforcement.
+    pub thinking_cap_share: f32,
     /// The red spiky star that shreds any enemy touching it (see `spikes.rs`). `None`: no shredder.
     pub red_shredder: Option<SpikesPlace>,
     /// The magenta spiky stars that also pull every ball in (see `spikes.rs`). Empty: no
@@ -57,7 +61,7 @@ pub struct WellSetup {
 
 /// Where the yellow ball starts on most levels: the left side, facing the enemies.
 const PLAYER_START: Vec2 = Vec2::new(-300.0, 0.0);
-/// Levels 8 and 9 have a gravity well in the bottom left corner, just 146 px below and left of the
+/// Levels 8 to 10 have a gravity well in the bottom left corner, just 146 px below and left of the
 /// usual start, barely outside yellow's point of no return: it would be dragged in at once. Up
 /// here it's ~400 px from that well (pull ~310 px/s², a tenth of its thrust), as far as the usual
 /// start was from level 8's well when it sat below the middle. Measured with no input: dragged in
@@ -83,34 +87,47 @@ const TWO_GREEN_BALLS: &[Vec2] = &[Vec2::new(600.0, 300.0), Vec2::new(600.0, -30
 const ONE_TURQUOISE_BALL: &[Vec2] = &[Vec2::new(620.0, 0.0)];
 const NONE: &[Vec2] = &[];
 
-// Level 9 turns level 8's shredder (top right) into a second gravity well, right where the enemies
+// Levels 9 and 10 turn level 8's shredder (top right) into a second gravity well, right where the enemies
 // usually start: a red ball there would be dragged in at once. So they start in a band below it,
 // red balls in front, heavy balls behind, each outside the pull it can comfortably hold against
 // (see `adversary.rs`: red ~215 px, green ~300, turquoise ~390 from a well) in a 1600 × 900 arena.
 // The red balls' straight paths to the yellow ball's start also pass at least 288 px from either
 // well: from further right, the path ran ~200 px under the top right well, and in 2 of 3 test runs
 // a red ball was lost in it within 3 s.
-const LEVEL_9_RED_BALLS: &[Vec2] = &[
+const TWO_WELLS_RED_BALLS: &[Vec2] = &[
     Vec2::new(150.0, -20.0),
     Vec2::new(0.0, -120.0),
     Vec2::new(140.0, -170.0),
     Vec2::new(330.0, -220.0),
 ];
-const LEVEL_9_GREEN_BALLS: &[Vec2] = &[Vec2::new(-80.0, -300.0), Vec2::new(440.0, -320.0)];
-const LEVEL_9_TURQUOISE_BALLS: &[Vec2] = &[Vec2::new(210.0, -345.0), Vec2::new(660.0, -300.0)];
+const TWO_WELLS_GREEN_BALLS: &[Vec2] = &[Vec2::new(-80.0, -300.0), Vec2::new(440.0, -320.0)];
+const TWO_WELLS_TURQUOISE_BALLS: &[Vec2] = &[Vec2::new(210.0, -345.0), Vec2::new(660.0, -300.0)];
+
+/// From level 5 on, this many waves of red reinforcements come before the green ones (see
+/// `reinforcements.rs`). Two more than the 3 it was (asked for by the user): each red wave is a
+/// chance at powerups, and with too few the player was stuck facing the heavy balls unpowered.
+const RED_WAVES_BEFORE_GREEN: usize = 5;
 
 /// Level 7's gravity well: about 40% as strong as level 8's.
 const MILD_GRAVITY: f32 = 2.0e7;
-/// Level 8's and 9's gravity wells: felt everywhere, violent up close.
+/// The gravity wells from level 8 on: felt everywhere, violent up close.
 const INTENSE_GRAVITY: f32 = 5.0e7;
 
-pub const LEVELS: [LevelSetup; 9] = [
+// Thinking caps (asked for by the user): a tenth of the enemies on level 5, rising evenly (our
+// choice) to six in ten on levels 9 and 10. With 7 enemies on levels 5 to 8 and 8 on levels 9 and
+// 10, that's 1, 2, 2, 3, 5 and 5 at the start.
+const NO_THINKING_CAPS: f32 = 0.0;
+/// Levels 9 and 10, "for now", the user said: level 10 had seven in ten, level 9 a little under six.
+const TWO_WELLS_THINKING_CAP_SHARE: f32 = 0.6;
+
+pub const LEVELS: [LevelSetup; 10] = [
     LevelSetup {
         red_balls: TWO_RED_BALLS,
         green_balls: NONE,
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
         player_start: PLAYER_START,
@@ -123,6 +140,7 @@ pub const LEVELS: [LevelSetup; 9] = [
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
         player_start: PLAYER_START,
@@ -135,6 +153,7 @@ pub const LEVELS: [LevelSetup; 9] = [
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
         player_start: PLAYER_START,
@@ -147,6 +166,7 @@ pub const LEVELS: [LevelSetup; 9] = [
         turquoise_balls: NONE,
         timed_waves: true,
         red_waves_before_green: None,
+        thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
         player_start: PLAYER_START,
@@ -160,21 +180,25 @@ pub const LEVELS: [LevelSetup; 9] = [
         green_balls: TWO_GREEN_BALLS,
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
-        red_waves_before_green: Some(3),
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: 0.1,
         red_shredder: None,
         gravity_wells: &[],
         player_start: PLAYER_START,
         intro: "Level 5\n\
                 The turquoise ball: the biggest, heaviest and slowest of all.\n\
                 Knock it out for a huge bonus.\n\
-                After three waves of red reinforcements, green ones come.",
+                After five waves of red reinforcements, green ones come.\n\
+                Watch out for bright balls in thinking caps: they plan ahead\n\
+                and work together. A hit only knocks the cap off.",
     },
     LevelSetup {
         red_balls: FOUR_RED_BALLS,
         green_balls: TWO_GREEN_BALLS,
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
-        red_waves_before_green: Some(3),
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: 0.22,
         red_shredder: Some(SpikesPlace::AboveMiddle),
         gravity_wells: &[],
         player_start: PLAYER_START,
@@ -188,7 +212,8 @@ pub const LEVELS: [LevelSetup; 9] = [
         green_balls: TWO_GREEN_BALLS,
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
-        red_waves_before_green: Some(3),
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: 0.34,
         red_shredder: Some(SpikesPlace::AboveMiddle),
         gravity_wells: &[WellSetup {
             gravity: MILD_GRAVITY,
@@ -205,7 +230,8 @@ pub const LEVELS: [LevelSetup; 9] = [
         green_balls: TWO_GREEN_BALLS,
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
-        red_waves_before_green: Some(3),
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: 0.46,
         // In opposite corners: the well on yellow's side, the shredder on the enemies'.
         red_shredder: Some(SpikesPlace::TopRightCorner),
         gravity_wells: &[WellSetup {
@@ -220,11 +246,12 @@ pub const LEVELS: [LevelSetup; 9] = [
                 Slip past them, if you're quick.",
     },
     LevelSetup {
-        red_balls: LEVEL_9_RED_BALLS,
-        green_balls: LEVEL_9_GREEN_BALLS,
-        turquoise_balls: LEVEL_9_TURQUOISE_BALLS,
+        red_balls: TWO_WELLS_RED_BALLS,
+        green_balls: TWO_WELLS_GREEN_BALLS,
+        turquoise_balls: TWO_WELLS_TURQUOISE_BALLS,
         timed_waves: true,
-        red_waves_before_green: Some(3),
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: TWO_WELLS_THINKING_CAP_SHARE,
         // Level 8's shredder, turned into a second gravity well.
         red_shredder: None,
         gravity_wells: &[
@@ -241,7 +268,31 @@ pub const LEVELS: [LevelSetup; 9] = [
         // Short lines: a long one would run over the well in the top right corner.
         intro: "Level 9\n\
                 Both spikes are gravity wells now.\n\
-                Two turquoise balls this time.\n\
+                Two turquoise balls this time.",
+    },
+    // Level 9 again ("similar to the ninth", the user asked), just as many in thinking caps.
+    LevelSetup {
+        red_balls: TWO_WELLS_RED_BALLS,
+        green_balls: TWO_WELLS_GREEN_BALLS,
+        turquoise_balls: TWO_WELLS_TURQUOISE_BALLS,
+        timed_waves: true,
+        red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        thinking_cap_share: TWO_WELLS_THINKING_CAP_SHARE,
+        red_shredder: None,
+        gravity_wells: &[
+            WellSetup {
+                gravity: INTENSE_GRAVITY,
+                place: SpikesPlace::BottomLeftCorner,
+            },
+            WellSetup {
+                gravity: INTENSE_GRAVITY,
+                place: SpikesPlace::TopRightCorner,
+            },
+        ],
+        player_start: CORNER_WELL_PLAYER_START,
+        // Short lines: a long one would run over the well in the top right corner.
+        intro: "Level 10\n\
+                Most of them wear thinking caps.\n\
                 The last level: good luck!",
     },
 ];
@@ -381,11 +432,33 @@ mod tests {
     }
 
     #[test]
-    fn levels_count_from_one_and_the_last_is_nine() {
+    fn levels_count_from_one_and_the_last_is_ten() {
         assert_eq!(Level::default().0, 1);
         assert_eq!(Level(1).setup().red_balls.len(), 2);
-        assert!(Level(9).is_last());
-        assert!(!Level(8).is_last());
+        assert!(Level(10).is_last());
+        assert!(!Level(9).is_last());
+    }
+
+    #[test]
+    fn thinking_caps_come_from_level_5_on_more_and_more_of_them() {
+        let share = |level| Level(level).setup().thinking_cap_share;
+        assert_eq!(share(4), 0.0);
+        assert_eq!(share(5), 0.1);
+        assert_eq!(share(9), 0.6);
+        for level in 5..9 {
+            assert!(share(level + 1) > share(level), "level {level}");
+        }
+    }
+
+    #[test]
+    fn level_10_is_level_9_again() {
+        let (level_9, level_10) = (Level(9).setup(), Level(10).setup());
+        assert_eq!(level_10.thinking_cap_share, level_9.thinking_cap_share);
+        assert_eq!(level_10.red_balls, level_9.red_balls);
+        assert_eq!(level_10.green_balls, level_9.green_balls);
+        assert_eq!(level_10.turquoise_balls, level_9.turquoise_balls);
+        assert_eq!(level_10.gravity_wells, level_9.gravity_wells);
+        assert_eq!(level_10.red_shredder, level_9.red_shredder);
     }
 
     #[test]
@@ -394,6 +467,7 @@ mod tests {
         assert_eq!(well_strengths(7), [MILD_GRAVITY]);
         assert_eq!(well_strengths(8), [INTENSE_GRAVITY]);
         assert_eq!(well_strengths(9), [INTENSE_GRAVITY, INTENSE_GRAVITY]);
+        assert_eq!(well_strengths(10), [INTENSE_GRAVITY, INTENSE_GRAVITY]);
     }
 
     #[test]

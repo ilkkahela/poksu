@@ -30,6 +30,7 @@ use crate::levels::{Level, LevelSetup};
 use crate::physics::{Body, PhysicsStep};
 use crate::player::{self, Player};
 use crate::spikes::Spikes;
+use crate::thinking_caps::{ThinkingCap, gets_thinking_cap};
 
 /// How long the heavy balls are left alone before red balls start to materialize, in seconds.
 const DELAY_SECONDS: f32 = 1.5;
@@ -326,6 +327,7 @@ fn pick_free_spot(arena: &Arena, taken: &[Vec2]) -> Vec2 {
 
 fn materialize(
     time: Res<Time>,
+    level: Res<Level>,
     mut balls: Query<(Entity, &mut Materializing, &Reinforcement, &mut Transform)>,
     mut commands: Commands,
 ) {
@@ -339,6 +341,10 @@ fn materialize(
                 Reinforcement::Red => ball.insert(red_ball(position)),
                 Reinforcement::Green => ball.insert(green_ball(position)),
             };
+            // Some arrive in a thinking cap: they put it on as they land.
+            if gets_thinking_cap(level.setup()) {
+                ball.insert(ThinkingCap::default());
+            }
             continue;
         }
 
@@ -375,8 +381,9 @@ mod tests {
         assert_eq!(wave_cap(player::MASS), 3);
         // 20% heavier: 3.6 rounds to 4.
         assert_eq!(wave_cap(player::MASS * 1.2), 4);
-        // 50% heavier: 4.5 rounds to 5.
-        assert_eq!(wave_cap(player::MASS * 1.5), 5);
+        // 60% heavier: 4.8 rounds to 5. (Not 50%: exactly 4.5 rounds either way, depending on
+        // the last bit of the float.)
+        assert_eq!(wave_cap(player::MASS * 1.6), 5);
         // Twice as heavy, twice as many.
         assert_eq!(wave_cap(player::MASS * 2.0), 6);
     }
@@ -429,7 +436,8 @@ mod tests {
         let level_4 = &LEVELS[3];
         let level_5 = &LEVELS[4];
         assert_eq!(next_wave_kind(10, level_4), Reinforcement::Red);
-        assert_eq!(next_wave_kind(2, level_5), Reinforcement::Red);
-        assert_eq!(next_wave_kind(3, level_5), Reinforcement::Green);
+        // From level 5 on: five red waves, then green ones.
+        assert_eq!(next_wave_kind(4, level_5), Reinforcement::Red);
+        assert_eq!(next_wave_kind(5, level_5), Reinforcement::Green);
     }
 }

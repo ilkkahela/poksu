@@ -1,7 +1,7 @@
 //! Spikes: small spiky stars fixed in place that knock out any enemy touching them, whatever lives
 //! it has left. Which ones a level has depends on the level (see `levels.rs`): a red one above the
-//! middle (the "shredder"), and a magenta one below it that is also a gravity well (levels 8 and 9
-//! move them into opposite corners, and on level 9 both are gravity wells): it pulls every
+//! middle (the "shredder"), and a magenta one below it that is also a gravity well (levels 8 to 10
+//! move them into opposite corners, and on levels 9 and 10 both are gravity wells): it pulls every
 //! ball on the field toward itself, by the inverse-square law of
 //! real gravity. Far away that's a gentle drift; close in it gets violent, and past a ball's
 //! "point of no return" the pull beats the ball's own thrust and it's done for. Heavier balls have

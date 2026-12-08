@@ -27,11 +27,17 @@ use crate::heavy_balls::HeavyBall;
 use crate::physics::{Body, BodyHit, PhysicsStep, SpeedLimit, Steering, Velocity};
 use crate::player::{self, Player};
 
+/// The hit thresholds (smashing a red ball here, stunning heavy ones: see `heavy_balls.rs`) are
+/// the energy of a yellow ball this heavy at some speed. It was the yellow ball's starting mass
+/// until the user made it 10% heavier, to punch harder: the thresholds stayed, so the extra mass
+/// counts.
+pub const THRESHOLD_MASS: f32 = 3.24;
+
 /// A hit from the yellow ball needs at least this much energy to smash a red ball: 33% more than
-/// a fresh yellow ball hitting at 350 px/s, which is what it used to take (the user asked for it,
-/// along with heavier, quicker red balls). A fresh yellow ball now needs about 404 px/s, one at
-/// double mass about 285.
-const SMASH_ENERGY: f32 = hit_energy(player::MASS, 350.0) * 1.33;
+/// a yellow ball of `THRESHOLD_MASS` hitting at 350 px/s, which is what it used to take (the user
+/// asked for it, along with heavier, quicker red balls). A fresh yellow ball (10% heavier) needs
+/// about 385 px/s (404 before), one at double mass about 272.
+const SMASH_ENERGY: f32 = hit_energy(THRESHOLD_MASS, 350.0) * 1.33;
 /// A smashed red ball gets this fraction of the impact speed as extra speed away from the player,
 /// on top of the normal bounce.
 const KNOCKBACK: f32 = 0.8;
@@ -323,12 +329,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_fresh_yellow_ball_needs_a_third_more_energy_to_smash_than_it_used_to() {
-        // It used to take 350 px/s; now about 350 × √1.33 ≈ 404.
-        assert!(hit_energy(player::MASS, 400.0) < SMASH_ENERGY);
-        assert!(hit_energy(player::MASS, 405.0) >= SMASH_ENERGY);
-        // Twice as heavy, it smashes even at 300 px/s.
-        assert!(hit_energy(player::MASS * 2.0, 300.0) >= SMASH_ENERGY);
+    fn a_smash_takes_a_third_more_energy_than_it_used_to() {
+        // At its old starting mass it used to take 350 px/s; now about 350 × √1.33 ≈ 404.
+        assert!(hit_energy(THRESHOLD_MASS, 400.0) < SMASH_ENERGY);
+        assert!(hit_energy(THRESHOLD_MASS, 405.0) >= SMASH_ENERGY);
+    }
+
+    #[test]
+    fn a_heavier_fresh_yellow_ball_smashes_at_lower_speed() {
+        // 10% heavier than it was: about 404 / √1.1 ≈ 385 px/s.
+        assert!(hit_energy(player::MASS, 384.0) < SMASH_ENERGY);
+        assert!(hit_energy(player::MASS, 386.0) >= SMASH_ENERGY);
+        // Twice as heavy again, it smashes even at 280 px/s.
+        assert!(hit_energy(player::MASS * 2.0, 280.0) >= SMASH_ENERGY);
     }
 
     #[test]

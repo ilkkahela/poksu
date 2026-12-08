@@ -18,6 +18,11 @@
 //! Red balls are more careful than heavy ones (see `Caution`): they look further ahead and keep
 //! more room from walls and traps.
 //!
+//! Enemies in thinking caps (see `thinking_caps.rs`) skip step 1: they plan where to head instead
+//! (see `tactics.rs`), maybe to lie in wait there. They still do steps 2 to 4, and they also steer
+//! around every other enemy, not just the heavy ones: a bump pops two of them apart. Except while
+//! one punches (see `punch.rs`): then it's all in, and only spikes and wells still count.
+//!
 //! Red balls can't stand each other: when two of them collide, they pop violently apart,
 //! often straight into a wall.
 
@@ -31,9 +36,12 @@ use crate::levels::Level;
 use crate::physics::{Body, BodyHit, PhysicsStep, SpeedLimit, Steering, Thruster, Velocity};
 use crate::player::Player;
 use crate::powerups::{DropsPowerup, PowerupKind};
+use crate::punch::Punch;
 use crate::random::standard_normal;
 use crate::smash::Dazed;
 use crate::spikes::{self, GravityWell, Spikes, closest_point_on_segment};
+use crate::tactics::settle_at;
+use crate::thinking_caps::ThinkingCap;
 
 /// When two red balls collide, each is shoved away from the other at this extra speed (pixels per
 /// second). 20% less than the 1500 it was: they kept knocking each other out without any help.
@@ -46,7 +54,7 @@ const POP_SPEED: f32 = 1200.0;
 /// slammed level 2's four red balls into the walls 5 times within 3 s, the same way every round.
 const START_SCATTER: f32 = 25.0;
 /// Never further than this from its spot (pixels): enough to break the symmetry, and small enough
-/// to keep the level's careful placement (level 9's red balls start just outside the wells' reach).
+/// to keep the level's careful placement (on levels 9 and 10 red balls start just outside the wells' reach).
 const MAX_START_SCATTER: f32 = 50.0;
 
 // Smaller, lighter and slower than the player (see `player.rs`), but bouncier.
@@ -71,7 +79,7 @@ const POWERUP_CHANCE: f32 = 0.405;
 const BALL_COLOR: Color = Color::srgb(0.85, 0.12, 0.10);
 
 /// When on the wrong side of the player, aim for a spot this far (in pixels) on the middle side of it.
-const LINE_UP_DISTANCE: f32 = 120.0;
+pub const LINE_UP_DISTANCE: f32 = 120.0;
 
 /// How carefully an adversary keeps clear of walls, spikes and gravity wells.
 struct Caution {
@@ -120,6 +128,11 @@ const HEAVY_BALL_MARGIN: f32 = 80.0;
 /// How hard a red ball swerves from a heavy ball, compared to wanting its target. Above 1, but
 /// below the spikes' (a bump costs a fling, not a life).
 const HEAVY_BALL_AVOIDANCE: f32 = 1.2;
+/// Thinking caps also keep this many pixels between themselves and any other enemy: two red balls
+/// that bump pop apart, and so do two heavy balls, and a heavy ball flings a red one away.
+const COLLEAGUE_MARGIN: f32 = 40.0;
+/// How hard they swerve from one. Below 1: a bump is no disaster, so the target matters more.
+const COLLEAGUE_AVOIDANCE: f32 = 0.8;
 
 pub struct AdversaryPlugin;
 
@@ -141,7 +154,7 @@ pub struct RedBall;
 
 /// The level's red balls, where it wants them (see `levels.rs`). More may materialize later (see
 /// `reinforcements.rs`).
-fn spawn_adversaries(
+pub fn spawn_adversaries(
     level: Res<Level>,
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -200,38 +213,65 @@ pub fn red_ball_look(
 
 /// Adversaries that can steer. Dazed ones (see `smash.rs`) can't until they recover.
 type SteerableAdversary = (With<Adversary>, Without<Dazed>);
-/// What `chase_player` reads about an adversary (and whether it's red), and the steering it sets.
+/// What `chase_player` reads about an adversary (whether it's red, its thinking cap if it wears
+/// one, and its punch if it's throwing one), and the steering it sets.
 type ChasingAdversary = (
+    Entity,
     &'static Transform,
     &'static Velocity,
     &'static Body,
     &'static Thruster,
     Has<RedBall>,
+    Option<&'static ThinkingCap>,
+    Option<&'static Punch>,
     &'static mut Steering,
 );
+/// Every enemy, as something to steer around: where it is, how it moves, how big it is, and
+/// whether it's heavy.
+type Colleague = (
+    Entity,
+    &'static Transform,
+    &'static Velocity,
+    &'static Body,
+    Has<HeavyBall>,
+);
 
-fn chase_player(
+pub fn chase_player(
     arena: Res<Arena>,
     player: Option<Single<&Transform, With<Player>>>,
     spikes: Query<(&Transform, Option<&GravityWell>), With<Spikes>>,
-    heavy_balls: Query<(&Transform, &Velocity, &Body), With<HeavyBall>>,
+    colleagues: Query<Colleague, With<Adversary>>,
     mut adversaries: Query<ChasingAdversary, SteerableAdversary>,
 ) {
-    for (transform, velocity, body, thruster, is_red, mut steering) in &mut adversaries {
-        let caution = if is_red {
-            &RED_BALL_CAUTION
-        } else {
-            &HEAVY_BALL_CAUTION
-        };
+    for (entity, transform, velocity, body, thruster, is_red, thinking_cap, punch, mut steering) in
+        &mut adversaries
+    {
+        let caution = caution_for(is_red);
         let position = transform.translation.truncate();
         let velocity = velocity.0;
+        let punching = punch.is_some_and(Punch::is_thrusting);
 
-        // With no player left, just stay put (and away from walls).
-        let target = match &player {
-            Some(player) => attack_point(position, player.translation.truncate()),
-            None => position,
+        // With no player left, just stay put (and away from walls). A thinking cap heads where its
+        // plan says; without a plan, it charges like the others.
+        let planned_target = thinking_cap.and_then(|thinking_cap| thinking_cap.target);
+        let target = match (&player, planned_target) {
+            (None, _) => position,
+            (Some(_), Some(planned_target)) => planned_target,
+            (Some(player), None) => attack_point(position, player.translation.truncate()),
         };
-        let toward_target = (target - position).normalize_or_zero();
+        let lies_in_wait =
+            player.is_some() && thinking_cap.is_some_and(|thinking_cap| thinking_cap.waits);
+        let toward_target = if lies_in_wait {
+            settle_at(
+                position,
+                velocity,
+                target,
+                thruster.max_acceleration,
+                body.drag,
+            )
+        } else {
+            (target - position).normalize_or_zero()
+        };
 
         let swerve = |obstacle: Obstacle| {
             swerve_around(
@@ -242,7 +282,12 @@ fn chase_player(
                 caution.look_ahead_seconds,
             )
         };
-        let away_from_walls = avoid_walls(position, velocity, body.radius, &arena, caution);
+        // A punch is all in: no braking for walls, and no swerving round other enemies.
+        let away_from_walls = if punching {
+            Vec2::ZERO
+        } else {
+            avoid_walls(position, velocity, body.radius, &arena, caution)
+        };
         let around_spikes: Vec2 = spikes
             .iter()
             .map(|(spikes_transform, gravity_well)| {
@@ -256,24 +301,28 @@ fn chase_player(
                 ))
             })
             .sum();
-        // Only red balls dodge the heavy ones (heavy balls just jostle each other).
-        let around_heavy_balls: Vec2 = if is_red {
-            heavy_balls
-                .iter()
-                .map(|(heavy_transform, heavy_velocity, heavy_body)| {
-                    swerve(Obstacle::heavy_ball(
-                        heavy_transform.translation.truncate(),
-                        heavy_velocity.0,
-                        heavy_body.radius,
-                        body.radius,
-                    ))
-                })
-                .sum()
-        } else {
-            Vec2::ZERO
-        };
+        // Every red ball dodges the heavy ones. Thinking caps dodge everyone; regular heavy balls
+        // just jostle.
+        let around_colleagues: Vec2 = colleagues
+            .iter()
+            .filter(|&(other, ..)| other != entity)
+            .filter_map(
+                |(_, other_transform, other_velocity, other_body, other_is_heavy)| {
+                    let would_fling_it = is_red && other_is_heavy;
+                    let dodges_it = would_fling_it || thinking_cap.is_some();
+                    (dodges_it && !punching).then(|| {
+                        swerve(Obstacle::colleague(
+                            other_transform.translation.truncate(),
+                            other_velocity.0,
+                            other_body.radius + body.radius,
+                            would_fling_it,
+                        ))
+                    })
+                },
+            )
+            .sum();
 
-        let wanted = (toward_target + away_from_walls + around_spikes + around_heavy_balls)
+        let wanted = (toward_target + away_from_walls + around_spikes + around_colleagues)
             .clamp_length_max(1.0);
 
         // Holding against the wells comes first: whatever thrust that takes is spoken for, and
@@ -288,10 +337,19 @@ fn chase_player(
     }
 }
 
-/// Where to aim. A hit from the middle side of the player pushes the player toward a wall,
-/// so when we're on that side, charge straight at the player.
+/// How careful a ball is: red balls more than heavy ones.
+fn caution_for(is_red: bool) -> &'static Caution {
+    if is_red {
+        &RED_BALL_CAUTION
+    } else {
+        &HEAVY_BALL_CAUTION
+    }
+}
+
+/// Where a regular enemy aims. A hit from the middle side of the player pushes the player toward
+/// a wall, so when we're on that side, charge straight at the player.
 /// Otherwise, first head for a spot on the middle side of the player.
-fn attack_point(own_position: Vec2, player_position: Vec2) -> Vec2 {
+pub fn attack_point(own_position: Vec2, player_position: Vec2) -> Vec2 {
     // The arena's middle is at the origin, so this points from the middle, through the player, to the nearest walls.
     let toward_walls = player_position.normalize_or_zero();
     let on_middle_side = (own_position - player_position).dot(toward_walls) < 0.0;
@@ -337,11 +395,30 @@ fn hold_against_wells<'a>(
         .clamp_length_max(1.0)
 }
 
-/// Something to steer around: spikes, or (for a red ball) a heavy ball.
+/// How close (center to center) a ball with this body and thruster lets itself come to spikes
+/// (maybe a gravity well) before it swerves (see `Obstacle::spikes`). Thinking caps plan their
+/// moves outside it (see `tactics.rs`).
+pub fn spikes_danger_distance(
+    gravity_well: Option<&GravityWell>,
+    body: &Body,
+    thruster: &Thruster,
+    is_red: bool,
+) -> f32 {
+    let spikes = Obstacle::spikes(
+        Vec2::ZERO,
+        gravity_well,
+        body,
+        thruster,
+        caution_for(is_red),
+    );
+    spikes.keep_out_distance + spikes.margin
+}
+
+/// Something to steer around: spikes, or another enemy.
 struct Obstacle {
     position: Vec2,
-    /// Zero for spikes. What counts is how the ball moves relative to it: a heavy ball moving out
-    /// of the way is no danger, and one coming at the ball is.
+    /// Zero for spikes. What counts is how the ball moves relative to it: another ball moving out
+    /// of the way is no danger, and one coming at it is.
     velocity: Vec2,
     /// Closer than this, center to center, is a disaster: touching it, or for a gravity well,
     /// too deep in its pull.
@@ -381,14 +458,25 @@ impl Obstacle {
         }
     }
 
-    /// A heavy ball, for a red ball with radius `own_radius`: keep out of touching distance.
-    fn heavy_ball(position: Vec2, velocity: Vec2, heavy_radius: f32, own_radius: f32) -> Self {
+    /// Another enemy: keep out of `touching_distance` (both radii). A heavy ball that would fling
+    /// this (red) one away gets a wide berth; any other a narrower one.
+    fn colleague(
+        position: Vec2,
+        velocity: Vec2,
+        touching_distance: f32,
+        would_fling_it: bool,
+    ) -> Self {
+        let (margin, avoidance) = if would_fling_it {
+            (HEAVY_BALL_MARGIN, HEAVY_BALL_AVOIDANCE)
+        } else {
+            (COLLEAGUE_MARGIN, COLLEAGUE_AVOIDANCE)
+        };
         Obstacle {
             position,
             velocity,
-            keep_out_distance: heavy_radius + own_radius,
-            margin: HEAVY_BALL_MARGIN,
-            avoidance: HEAVY_BALL_AVOIDANCE,
+            keep_out_distance: touching_distance,
+            margin,
+            avoidance,
         }
     }
 }
@@ -534,7 +622,7 @@ mod tests {
         let red_ball_at = Vec2::new(-200.0, 0.0);
         let heading_right = Vec2::new(800.0, 0.0);
         let green_ball_moving_at =
-            |velocity| Obstacle::heavy_ball(Vec2::ZERO, velocity, 30.0, RADIUS);
+            |velocity| Obstacle::colleague(Vec2::ZERO, velocity, 30.0 + RADIUS, true);
         let swerve = |red_velocity, green_velocity| {
             swerve_around(
                 red_ball_at,

@@ -1,12 +1,12 @@
 # Poksu
 
-A small fullscreen 2D Bevy game in nine levels. The player steers a yellow ball with acceleration
+A small fullscreen 2D Bevy game in ten levels. The player steers a yellow ball with acceleration
 physics; red adversary balls and, from level 3, "heavy balls" (green, then bigger turquoise ones) try
 to knock it into the screen edges. Yellow has 5 lives at the start of a run (one per wall hit) and
-gains two per cleared level; each enemy dies on its second wall hit. Heavy balls are slow bruisers
+gains three per cleared level; each enemy dies on its second wall hit (third in a thinking cap). Heavy balls are slow bruisers
 that can't be smashed and beat a fresh yellow in a slow shove, but a fast hit jolts them away (much
 harder while yellow is thrusting). When only heavy balls are left, new red balls materialize, so yellow
-can power up; from level 4 more waves follow on a random timer, and from level 5 they turn green after three. Red balls can't stand each other: when two collide they pop violently apart, and a red
+can power up; from level 4 more waves follow on a random timer, and from level 5 they turn green after five. Red balls can't stand each other: when two collide they pop violently apart, and a red
 ball that hits a heavy ball is flung away dazed while the heavy ball recoils (lure them together).
 Heavy balls that bump pop apart too, but much less far.
 Balls bounce off each other and the walls (no spin, no friction).
@@ -16,6 +16,13 @@ yellow heavier and bigger (green drops a stronger one, turquoise always drops a 
 and below the middle (in opposite corners on levels 8 and 9) and knock out any enemy that touches them: a red "shredder" (it throws yellow back
 like a wall, for one life), and a magenta one that is also a gravity well pulling every ball in (on level 9 both are wells)
 (inverse square: felt everywhere, violent up close; it punches yellow violently back out, for one life). Enemies steer around them, so the player has to smash them in. Clear times and near-miss messages keep you playing.
+From level 5 some enemies wear a thinking cap (a mortarboard; 10% on level 5 up to 60% on levels 9 and 10): they're brighter,
+the cap takes their first wall hit (then they're a regular ball), and instead of charging they plan: they predict yellow's
+path and every other enemy's, cut yellow off where they can really get in time, and spread out around it together.
+They meet a fast yellow head-on, charge it when it zooms by close, punch (a short burst of double thrust) on their
+final run, and remember how the player moves: they lie in wait on its usual routes and aim for the side it usually
+dodges to. Every 10 s each rolls a mindset: 85% planning as above, 10% countering (it extrapolates the curve yellow
+is making and meets it on that), 5% bluffing (random fake darts near yellow, no strikes).
 
 ## Priorities
 
@@ -53,7 +60,8 @@ cargo clippy --all-targets
 
 ## Layout
 
-Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`, a plain helper).
+Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`, a plain helper). A tuple passed to
+`add_plugins` holds at most 15 plugins, so the last four are added in a second call.
 
 | File | Responsibility |
 |---|---|
@@ -73,10 +81,15 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
 | `src/reinforcements.rs` | When only heavy balls are left, red balls materialize (grow in under a closing ring); timed waves, green waves |
 | `src/spikes.rs` | `Spikes`: fixed spinning spiky stars (custom star mesh); touching one shreds an enemy (`Shredded`, all lives lost) and throws yellow back for one life. The magenta one is also a `GravityWell` |
 | `src/random.rs` | `standard_normal()` (Box-Muller over `fastrand`), for normally distributed randomness. Unit test |
+| `src/thinking_caps.rs` | `ThinkingCap` (an enemy that plans, with one extra hit): handing them out per level, the cap look (observers), brighter color |
+| `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on, charge a zooming yellow, ambushes on yellow's routes, coordinate, when to punch), `settle_at`. Unit tests |
+| `src/mindsets.rs` | `Mindset` (`Planning` / `Countering` / `Bluffing`) and `Mind` (in `ThinkingCap`): rolled every 10 s (`change_minds`); bluffers' random darts (`dart_about`). Unit tests |
+| `src/player_habits.rs` | `PlayerHabits`: what the enemies remember of how yellow moves (routes on a coarse grid, which way it dodges, how fast it's turning now). Unit tests |
+| `src/punch.rs` | `Punch`: a thinking cap's burst of double thrust, then a cooldown (`drive_punches`). Unit test |
 
 ### Frame order (all in `Update`)
 
-1. `fit_arena_to_window`, `steer_player`, `chase_player`, `pull_balls_into_gravity_wells`: run `.before(PhysicsStep)`
+1. `fit_arena_to_window`, `steer_player`, `change_minds` → `dart_about` → `plan_moves` → `drive_punches` → `chase_player`, `pull_balls_into_gravity_wells`: run `.before(PhysicsStep)`
 2. `PhysicsStep` (chained): `apply_thrust` → `accelerate` → `apply_drag` → `limit_speed` → `move_bodies`
    → `collide_bodies` → `collide_with_walls`
 3. `.after(PhysicsStep)`: `place_face`, `wobble_pupils`, `pop_apart_when_red_balls_collide`, `fling_red_balls_off_heavy_ones` → `jitter_balls_bouncing_off_heavy_ones` → `pop_apart_when_heavy_balls_collide`,
@@ -84,6 +97,7 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
    `drop_powerups` → `float_powerups` → `collect_powerups` → `draw_powerup_rings`, and (only while `Playing`) `lose_lives` (in the `LoseLives` set) → `end_round_when_a_side_is_gone`
    `drop_embers` → `burn_out_embers`,
    `shred_balls_touching_spikes` (`.before(LoseLives)`), `spin_spikes`, `draw_gravity_well_rings`, `update_hud`,
+   `remember_routes`, `remember_dodges`, `remember_turns` (only while `Playing`),
    and `count_down_to_next_wave` → `decide_on_wave.pipe(send_in_wave)` → `materialize` → `draw_materializing_rings`
 
 Anything that steers a body goes before `PhysicsStep`; anything that reacts to the final position goes after it.
@@ -115,7 +129,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   `1 + bounciness`. Skipped (returns `None`) if the sides are already separating; otherwise returns
   `Some(approach speed)`.
 - Ball-ball: overlapping pairs are pushed apart (the lighter one moves more), then resolved with the
-  average of both bodies' bounciness. Hits at `impact_speed ≥ MIN_KICK_SPEED` (350; a fresh yellow smashes red from ~404) then get
+  average of both bodies' bounciness. Hits at `impact_speed ≥ MIN_KICK_SPEED` (350; a fresh yellow smashes red from ~385) then get
   `kick_apart`: an extra equal-and-opposite impulse of `BALL_HIT_KICK` (0.8) × impact speed, so balls
   separate at (bounciness + 0.8) × approach speed: faster than they came (deliberately violent; the
   user asked for it). Momentum is kept. Walls get no kick. The threshold keeps slow shoving calm
@@ -136,23 +150,35 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 |---|---|---|---|---|
 | Count | 1 | per level: 2 (level 1), else 4 | per level: 0, 1 (level 3), 2 (4+) | per level: 1 (5–8), 2 (9) |
 | Look | yellow, radius 18, `Eyes::Googly` | red, radius 12, `Eyes::Beady` (small solid black dot eyes, angry eyebrows) | green, radius 30, `Eyes::Beady` | turquoise, radius 40, `Eyes::Beady` |
-| Mass | 3.24 (grows with powerups) | 1.315 | 18.48 | 41.58 |
-| Acceleration / drag | 3150 / 2.5 (top speed 1260 px/s) | 2640 / 2.5 (top speed 1056 px/s) | 1122 / 2.5 (top speed 449 px/s) | 660 / 2.5 (top speed 264 px/s) |
+| Mass | 3.564 (grows with powerups) | 1.315 | 18.48 | 41.58 |
+| Acceleration / drag | 3291.75 / ~2.18 (`DRAG` = `ACCELERATION` / `TOP_SPEED`; top speed 1512 px/s) | 2640 / 2.5 (top speed 1056 px/s) | 1122 / 2.5 (top speed 449 px/s) | 660 / 2.5 (top speed 264 px/s) |
 | Bounciness | 0.75 | 0.9 | 0.5 | 0.4 |
-| Lives | 5 per run, carried between levels, +2 per cleared level | 2 each | 2 each | 2 |
+| Lives | 5 per run, carried between levels, +3 per cleared level | 2 each (+ a thinking cap's hit) | 2 each (+ cap) | 2 (+ cap) |
 | Powerup drop | – | 40.5%, `Heavier` (×1.15 mass) | 54%, `MuchHeavier` (×1.375 mass) | 100%, `Huge` (×1.75 mass) |
 | Jolt / recoil scale | – | – | 1.0 | 0.44 (green mass / its mass) |
-| Start (`LevelSetup`, in `levels.rs`) | (-300, 0); levels 8–9: (-200, 250) | (300, ±80), (420, ±200) (none on y = 0); level 9: own band; each scattered at spawn (see below) | one: (600, 0); two: (600, ±300); level 9: own band | (620, 0), behind the reds; level 9: own band |
+| Start (`LevelSetup`, in `levels.rs`) | (-300, 0); levels 8–10: (-200, 250) | (300, ±80), (420, ±200) (none on y = 0); levels 9–10: own band; each scattered at spawn (see below) | one: (600, 0); two: (600, ±300); levels 9–10: own band | (620, 0), behind the reds; levels 9–10: own band |
 
-- Balance: the player is about 2.5× as heavy and 19% faster than each red ball, so it hits far
-  harder (about 3.5× the kinetic energy at top speed). The green ball is the opposite: 5.7× as heavy
+- Yellow's speed (asked for by the user): top speed +20% (1260 → 1512 px/s) and acceleration −5%
+  (3150 → 2992.5), so its drag went from 2.5 to ~1.98: it takes a little longer to reach top speed
+  (90% in ~1.2 s, was ~0.9 s) and coasts further. Its point of no return at an intense well grew ~120 → ~129 px.
+  The stun thresholds (1200 / 1450 px/s impact) and the smash energy were left alone, so at the new
+  top speed a coasting fresh yellow stuns a green, and smashes come easier. Measurements below from
+  before this change used the old speed.
+- Yellow's punch (asked for by the user): mass and acceleration +10% (3.24 → 3.564, 2992.5 → 3291.75),
+  top speed kept at 1512, so drag ~1.98 → ~2.18 (90% of top speed in ~1.06 s). Every hit carries 10% more
+  momentum and energy; shoving force +21% (9700 → 11730). The hit thresholds stayed at their energies:
+  they're set from `smash::THRESHOLD_MASS` (3.24, the old starting mass), not `player::MASS`, so a fresh
+  yellow now smashes red from ~385 px/s (was ~404) and stuns green from ~1145 (1200), turquoise from ~1380
+  (1450). Point of no return at an intense well ~129 → ~123 px. Measurements below are from before.
+- Balance: the player is about 2.7× as heavy and 43% faster than each red ball, so it hits far
+  harder (about 5.6× the kinetic energy at top speed). The green ball is the opposite: 5.2× as heavy
   as the player, so yellow bounces off it, and its thrust force (mass × acceleration = 20730) beats a
-  fresh yellow's (10210) in a head-on shoving match until yellow has about twice its mass (a huge and
-  a big pickup, ×2.4 → 24560; a huge and a small one, ×2.01 → 20540, falls just short).
+  fresh yellow's (11730) in a head-on shoving match until yellow has about 1.8× its mass (a huge and
+  a small pickup, ×2.01 → 23610; a huge one alone, ×1.75 → 20530, falls just short).
   Tested with the earlier green (mass 14, acceleration 1000, force 14000): fresh yellow was pushed
   back ~30 px/s; after one `MuchHeavier` pickup (×1.5 → 18900) yellow drove green back ~100 px/s.
   The files hold independent numbers: retuning one does not change the others.
-  Turquoise: force 41.58 × 660 = 27440, so yellow needs about 2.7× its mass (huge + big + small → 28240).
+  Turquoise: force 41.58 × 660 = 27440, so yellow needs about 2.3× its mass (huge + big → 28230; huge + two small → 27150 falls just short).
   History of the enemy numbers: an earlier retune raised every enemy's mass and acceleration by 10%;
   then the user asked for red +20% "punch" (mass 0.913 → 1.096), green 20% quicker (acceleration 935 → 1122), turquoise +35%
   mass and punch (30.8 → 41.58; its jolt / recoil scale shrank in proportion, 0.6 → 0.44). Punch is
@@ -174,6 +200,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   `RED_BALL_CAUTION` (0.4 s, 75, 90, 1.8, 0.4; the user asked for red balls to avoid traps and borders more).
   1. `attack_point`: if it is on the arena-middle side of the player, charge the player (that pushes
      the player toward a wall); otherwise head for a spot `LINE_UP_DISTANCE` on the middle side first.
+     A `ThinkingCap` heads for its planned `target` instead (see Thinking caps); `None` falls back to this.
   2. `avoid_walls`: predict its position `look_ahead_seconds` ahead; steer back in proportion to how
      far that goes past `wall_margin` from the walls.
   3. `swerve_around` each `Obstacle` (position, velocity, keep-out distance, margin, avoidance): find the
@@ -185,13 +212,15 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
      - `Obstacle::spikes` (every enemy, per `Spikes`): margin `spike_margin`, avoidance `spike_avoidance`.
        Keep-out distance: `KILL_REACH + radius`; for a `GravityWell` at least
        `well.point_of_no_return(max_acceleration × well_thrust_share)` (where the pull takes that share of
-       its thrust; at levels 8–9: red ~220 px, green ~300, turquoise ~390). Why not the full-thrust point
+       its thrust; at levels 8–10: red ~220 px, green ~300, turquoise ~390). Why not the full-thrust point
        of no return: heavy balls kept there were knocked in by each other's pops (a green died in all 3
        test runs). Red's 0.4 offsets its bigger thrust, which alone would have shrunk its zone to ~195 px.
-     - `Obstacle::heavy_ball` (only red balls; the user asked them to avoid green and turquoise): keep-out
-       = both radii (touching), `HEAVY_BALL_MARGIN` (80), `HEAVY_BALL_AVOIDANCE` (1.2). Uses the heavy
-       ball's velocity: one moving away is no danger, one rushing in is (unit test).
-  4. Wanted = (toward target + away from walls + around spikes + around heavy balls), clamped to length 1. Then
+     - `Obstacle::colleague` (another enemy; keep-out = both radii, touching). Every red ball dodges heavy
+       balls (the user asked them to avoid green and turquoise): `HEAVY_BALL_MARGIN` (80),
+       `HEAVY_BALL_AVOIDANCE` (1.2). Thinking caps also dodge every other enemy (bumps pop them apart):
+       `COLLEAGUE_MARGIN` (40), `COLLEAGUE_AVOIDANCE` (0.8, below 1: a bump is no disaster). Uses the other
+       ball's velocity: one moving away is no danger, one rushing in is (unit test). Regular heavy balls dodge nobody.
+  4. Wanted = (toward target + away from walls + around spikes + around colleagues), clamped to length 1. Then
      `hold_against_wells` = Σ away-from-well × `well.pull_at(distance)` / own `max_acceleration` (clamped to 1):
      exactly the thrust that cancels the pull. Steering = hold + wanted × (1 − |hold|). So a ball
      in control isn't dragged off course, only slowed near the well. Without it a green whose path to
@@ -249,7 +278,9 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   Exiting `Won` / `Lost` runs `clear_arena`, which despawns every `Body`.
 - `lose_lives` reads `WallHit` (`Damage::OneLife`, ignored while `Recovering`) and `Shredded`
   (`Damage::AllLives`, even while `Recovering`); a ball already at 0 lives this frame is skipped so it
-  can't explode twice. Balls with `Lives` lose a life.
+  can't explode twice. Balls with `Lives` lose a life, except that a wall hit on a `ThinkingCap` wearer
+  removes the cap instead (lives unchanged, `LifeLost` still sent for the small explosion, `Recovering` as usual;
+  its color goes back to regular, not darker). Spikes take everything, cap or not.
   At zero they despawn. Otherwise an adversary's color is mixed `DAMAGE_DARKENING` (30%) of the way toward
   black (the yellow ball always stays yellow, at the user's request; its lives show in the HUD): clearly darker, still recognizably red (each ball has its own material for this). Don't use
   `Luminance::darker` here: it subtracts a fixed amount of lightness and turns red nearly black and it gets `Recovering`: blinks for `RECOVERY_TIME` (0.7 s) and can't lose
@@ -258,7 +289,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   (for the explosions and powerup drops).
 - `end_round_when_a_side_is_gone`: no `Player` → `Lost`; no `Adversary` left (all red and heavy balls gone) → `Won`.
 - Motivation: `show_win_message` (`.after(award_extra_lives)`) shows the level's clear time (the
-  round clock starts `OnEnter(Playing)`; the best-time record lines were removed at the user's request), the lives for the next level, or "You beat all 9 levels!" (`LEVELS.len()`) after the last level. `show_loss_message` ("Game over at level N") shows "So close!" when one
+  round clock starts `OnEnter(Playing)`; the best-time record lines were removed at the user's request), the lives for the next level, or "You beat all 10 levels!" (`LEVELS.len()`) after the last level. `show_loss_message` ("Game over at level N") shows "So close!" when one
   enemy is left, otherwise "You knocked out N, M left." N is `KnockoutCount` (adversary knockouts this
   round, reset `OnEnter(Playing)`), counted rather than derived because reinforcements change the total.
 - Messages are a `Text2d` with `DespawnOnExit(state)`, from `spawn_message(text, font_size, state)` (intros use the smaller `INTRO_FONT_SIZE`). Physics keeps running after the round ends,
@@ -298,17 +329,18 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 - `smash_red_balls` reads `BodyHit`: a yellow-red hit under control with `hit_energy(player mass, impact
   speed)` (½ m v²) ≥ `SMASH_ENERGY` gives the red ball `KNOCKBACK` (0.8) × impact speed extra velocity away
   from the player, clears its `Steering`, and inserts `Dazed::default()` (lasts `DAZE_TIME`, 1.2 s).
-  Hitting a dazed ball again restarts the daze. `SMASH_ENERGY` = 1.33 × a fresh yellow's hit at 350 px/s
-  (the user asked for 33% more): a fresh yellow needs ~404 px/s, one at double mass ~285 (unit test).
+  Hitting a dazed ball again restarts the daze. `SMASH_ENERGY` = 1.33 × the hit of a yellow of
+  `THRESHOLD_MASS` (3.24, its starting mass until it got 10% heavier) at 350 px/s (the user asked for 33%
+  more): a fresh yellow (3.564) needs ~385 px/s, one at double mass ~272 (unit tests).
   It used to be a flat 350 px/s for any yellow.
 - Knockout speed: the smash also sets the red ball's `SpeedLimit` to `knockout_speed_limit(player mass)`
-  = `adversary::SPEED_LIMIT` (2500) × player mass / `player::MASS`, clamped to 1..`MAX_KNOCKOUT_SPEED_FACTOR`
+  = `adversary::SPEED_LIMIT` (2500) × player mass / `player::MASS` (relative to a fresh yellow, whatever its mass), clamped to 1..`MAX_KNOCKOUT_SPEED_FACTOR`
   (2): the user asked for a big yellow to send reds flying up to twice the usual limit (unit test).
   `end_knockout_flights` puts the usual limit back once the red has slowed to it (writes only then).
   Measured (head-on, yellow 1260 px/s into a red at 1000 px/s, impact 2100): fresh yellow → red capped
   at 2500; double-mass yellow → 5000, reaching the wall 0.2 s later, limit back to 2500 after the bounce.
-- `stun_heavy_balls`: a yellow-heavy hit with `hit_energy` ≥ the kind's `stun_energy` (a fresh yellow at
-  1200 px/s for green, 1450 for turquoise) dazes the heavy ball too.
+- `stun_heavy_balls`: a yellow-heavy hit with `hit_energy` ≥ the kind's `stun_energy` (a yellow of
+  `THRESHOLD_MASS` at 1200 px/s for green, 1450 for turquoise; a fresh one at ~1145 and ~1380) dazes the heavy ball too.
 - `chase_player` skips `Dazed` balls (the `SteerableAdversary` filter), so they just glide.
 - Tuned so a full-speed smash from mid-arena reaches the wall in the 1600×900 arena
   (measured before the ball-hit kick: knocked back at ~2300 px/s, hits the wall ~0.8 s later;
@@ -365,11 +397,11 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 
 - Shows the player when a hit will be violent: while a ball with `MeteorTrail` (only yellow; reds
   cruise at up to 1056 px/s and would always have one) goes ≥ `physics::MIN_KICK_SPEED` (350; a fresh
-  yellow smashes red from ~404), `drop_embers` drops `Ember` mesh entities along the path covered since last frame,
+  yellow smashes red from ~385), `drop_embers` drops `Ember` mesh entities along the path covered since last frame,
   one every `EMBER_SPACING` (4) px of travel (distance-based, so frame-rate independent). Each lands up
   to `EMBER_SCATTER` × radius to the side and drifts sideways. Size grows from `MIN_EMBER_SIZE` (0.35) to
   `MAX_EMBER_SIZE` (0.7) × radius between 350 and `SPEED_FOR_FULL_TRAIL` (1200) px/s.
-- `burn_out_embers`: over `EMBER_LIFETIME_SECONDS` (0.1; tail ~140 px at top speed) an ember shrinks
+- `burn_out_embers`: over `EMBER_LIFETIME_SECONDS` (0.1; tail ~150 px at top speed) an ember shrinks
   to nothing and cools through `COOLING_COLORS` (orange tones cooling to dark red, alpha 0.8 → 0.4: the user asked for a
   thick, short, orangeish trail, after first asking for a subtler white-hot one) by swapping between 4 shared materials (`EmberLook`, made at `Startup`), only when the color stage changes.
   Embers sit at z −0.5, under the balls, so the newest are hidden behind the ball.
@@ -379,18 +411,20 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 ## Reinforcements (`src/reinforcements.rs`)
 
 - Purpose: powerups only come from knocked-out enemies, and a fresh yellow struggles with heavy balls alone.
-- `wave_cap(mass)` = `CAP_AT_START_MASS` (3) × mass / `player::MASS` (3.24), rounded, at least 1:
-  3 fresh, 4 after ×1.2, 5 after ×1.5, 6 at double mass (unit test). Bigger player, bigger waves.
+- `wave_cap(mass)` = `CAP_AT_START_MASS` (3) × mass / `player::MASS` (3.564), rounded, at least 1:
+  3 fresh, 4 after ×1.2, 5 after ×1.6, 6 at double mass (unit test; ×1.5 gives exactly 4.5, which rounds
+  either way depending on the float's last bit). Bigger player, bigger waves.
 - Wave rules (asked for by the user; the caps and "only while the level's own heavy balls stand" are
   ours, to keep levels winnable):
   - First wave: `DELAY_SECONDS` (1.5) after the red balls are all gone while a heavy ball stands.
   - Red waves build up (asked for by the user): `RED_WAVE_FLOORS` [1, 2, 3] is the least each brings
     (first wave 1, second 2, every later one 3; `red_wave_floor(waves.called)`; red waves always come
     before green ones, so `called` counts red waves). Unit test.
-  - `LevelSetup.timed_waves` (levels 4–9): after the first wave, the next also comes when `Waves.wave_timer`
+  - `LevelSetup.timed_waves` (levels 4–10): after the first wave, the next also comes when `Waves.wave_timer`
     runs out, red balls left or not: uniform `MIN_WAVE_INTERVAL`..`MAX_WAVE_INTERVAL` (5–10 s), new
     random length after every wave. The 1.5 s "reds all gone" wait still brings red waves sooner.
-  - `LevelSetup.red_waves_before_green` (`Some(3)` on levels 5–9): after that many red waves each wave
+  - `LevelSetup.red_waves_before_green` (`Some(RED_WAVES_BEFORE_GREEN)` = 5 on levels 5–10; it was 3 until the
+    user asked for two more, so a player isn't stuck facing heavy balls with few powerups): after that many red waves each wave
     is `GREENS_PER_WAVE` (1) green ball, on the timer only (with no red balls coming any more, the
     "reds all gone" wait would fire every 1.5 s). Unit test: levels with green waves have timed waves.
   - Caps (`wave_size`): a red wave brings `fastrand::usize(floor..=cap)` (floor clamped to the cap) but
@@ -410,11 +444,141 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 - `materialize`: scale grows with ease-out over `MATERIALIZE_SECONDS` (0.8); `draw_materializing_rings`
   draws a gizmo ring (light red or light green) closing from 5× radius onto the ball. When done,
   `Materializing` and `DespawnOnExit` are removed and `red_ball(position)` or `green_ball(position)` is
-  inserted: a normal enemy (counts for the win, may drop a powerup).
-- Measured (level 5, its reds removed at the start, heavy balls unkillable, yellow idle with 999 lives,
+  inserted: a normal enemy (counts for the win, may drop a powerup). With the level's `thinking_cap_share`
+  as chance (`gets_thinking_cap`), it also gets a `ThinkingCap`: it puts the cap on as it lands.
+- Measured (back when level 5 had 3 red waves before green; its reds removed at the start, heavy balls unkillable, yellow idle with 999 lives,
   50 s): red waves at 2.4 s (1 ball), 10.5 (1, topping up to 3), 17.0 (2); green at 22.8 and 30.8; a
   timer at ~39 s brought nothing (2 green reinforcements around); after both were knocked out, the
   next green came at 48.2. With the heavy balls killable, the waves stopped once they were gone.
+
+## Thinking caps (`src/thinking_caps.rs`, `src/tactics.rs`, `src/mindsets.rs`)
+
+- Asked for by the user: a brighter "thinking cap" variant of red, green and turquoise balls with 3 HP that
+  turns into a regular ball when damaged, and plans instead of following yellow blindly: predicts yellow's
+  future position and the other balls', moves to block yellow's path in a way it can really make, coordinates
+  with the other thinking caps and knows how the regular ones behave. Then (the v1 ones were "too risk-averse"):
+  punch when closing in, seek positions for head-on hits with a run-up to knock yellow off its course, and
+  remember how the player moves to counter it. Then: more aggressive ("they just avert when player comes zooming
+  past, make them charge"), and the bluffing and countering mindsets (below).
+- `ThinkingCap { target: Option<Vec2>, waits: bool, mind: Mind }` on an enemy (`waits`: lie in wait at `target`). Who gets one: `hand_out_thinking_caps` (`OnEnter(Playing)`,
+  after both spawners) gives the level's own enemies round(`thinking_cap_share` × count), picked with
+  `fastrand::choose_multiple`; each reinforcement rolls `gets_thinking_cap` as it lands (see Reinforcements).
+  Level 5: 1 of 7 (a red 4 times in 7); levels 9 and 10: 5 of 8. Most reinforcements are red, so most caps are too.
+- HP: the cap is the extra hit. `lose_lives` removes `ThinkingCap` on a wall hit instead of taking a life
+  (see Rules), so it's bright (3 HP) → regular (2) → darkened (1) → gone.
+- Look (observers): `put_on_cap` (`On<Add, ThinkingCap>`) brightens the ball's own material (`brighter`: HSL
+  lightness + 0.12, saturation × 1.25; unit test) and spawns a `Cap { ball_color }` child at the top of the
+  ball: a mortarboard (skullcap rectangle, `Rhombus` board, gold cord and tassel), z 2 (above the face).
+  Sized from the ball's radius but at least `MIN_CAP_RADIUS` (15): in proportion it was too small to make out
+  on a red ball. Slate blue with a lighter board, not black: a black board vanished against the background
+  (checked in screenshots). `take_off_cap` (`On<Remove, ThinkingCap>`, also fires on despawn) restores
+  `ball_color` and `try_despawn`s the cap.
+- `plan_moves` (`tactics.rs`, `.before(chase_player)`), every frame, for all thinking caps at once:
+  1. Yellow's path (`predict_player`, positions and velocities): 12 steps of 0.1 s (`STEPS`, `STEP_SECONDS`)
+     using `Mover::advanced`, the closed form of thrust + exponential drag (unit test against frame stepping),
+     clamped to the arena. Steering starts as its current `Steering` and blends toward its habit where it is
+     (`PlayerHabits::usual_velocity_at`, see below) by sureness = |usual velocity| / `SURE_HABIT_SPEED` (900)
+     × time ahead / `HABIT_TAKEOVER_SECONDS` (0.6), each capped at 1. No habit there: current steering only.
+     That's `steering_by_habit`; `predict_player` takes the steering as a function of (time ahead, position).
+     Countering caps use `steering_round_the_curve` instead (see Mindsets) and no route sections. Both readings
+     (`PlayerReading`: forecast, `toward_danger` per step, route sections) are made every frame.
+  2. Everyone who doesn't plan (regular enemies, dazed thinking caps, bluffing ones) is predicted first:
+     `predict_regular` (thrust toward `attack_point` on yellow's predicted position each step; dazed: coast),
+     bluffers `predict_settling_at` their dart spot.
+  3. Thinking caps plan closest-to-yellow first; each planned one's path (`predict_heading_for` its target)
+     (or `predict_settling_at` its ambush spot) joins the forecasts for the next. `Planner::plan` returns a
+     `Move` (`Strike { head_for, straight_in }`, `Ambush { spot }`, `Pursue { head_for }`). For each step,
+     `strikes_at` lists every safe, free strike, best first, and the first one it can reach then wins (it used to
+     try only the best one, so an unreachable head-on hid a reachable side hit). First **head-on**: if yellow's
+     predicted speed there is ≥ `ZOOMING_SPEED` (400) and
+     it isn't heading within 60° of its nearest danger (`INTO_DANGER`; then a hit from behind drives it in),
+     approach = −its heading, lined up `RUN_UP_DISTANCE` (200 px) ahead for a run-up. Then `APPROACH_TURNS`
+     (0, ±0.6, ±1.3 rad) away from `toward_nearest_danger` (nearest wall face or spikes reach from yellow's
+     predicted position), lined up `LINE_UP_DISTANCE` behind. Last, the **charge**: if yellow is zooming and the
+     step ends within `CHARGE_WITHIN_SECONDS` (0.6), approach = straight from this ball to yellow's predicted
+     position (always straight in, so it punches). Why: zooming past, the head-on was out of reach and the
+     line-up spots meant swerving away or round yellow (the user: "they just avert ... make them charge").
+     Not for a slow yellow: charging from the wall side would just push it to the middle.
+     Contact = yellow − approach × touching distance;
+     it must be `is_safe` (inside the arena, outside `adversary::spikes_danger_distance`) and not `is_taken`
+     (another forecast within both radii + `ELBOW_ROOM` 10 px at that step). `route_to`: straight in (plus the
+     dodge lead, below) if within `STRAIGHT_IN_ANGLE` (1 rad) of behind the contact, else to the line-up spot
+     (clamped `WALL_CLEARANCE` 80 px clear of the walls: aimed right at a wall, a ball runs into it), via `around_the_player` (a spot beside yellow, touching + `PASSING_ROOM`
+     25 px) if the straight way passes too close. `can_cover`: full thrust toward the route for that step's
+     time (only speed along it counts). The earliest reachable strike wins; none reachable → `ambush_spot` if
+     yellow has routes, else the route to the last step's best strike (lead pursuit); none safe and free → `None`
+     (charges like a regular one).
+  4. **Punch**: a `Strike` with `straight_in`, no `Punch` yet, `is_ready_to_punch` (gap ≤ `PUNCH_RANGE` 150 px
+     edge to edge, closing in) → `Punch::new(normal thrust)` is inserted (see Punch below).
+  5. `chase_player` uses `target` instead of `attack_point` (lying in wait: `settle_at` it, a critically damped
+     spring at `SETTLE_FREQUENCY` 6 rad/s with drag made up for), and thinking caps also swerve around every
+     other enemy (`Obstacle::colleague`, see the AI above). Walls, spikes and wells as for everyone, except
+     while punching: no wall braking and no colleague swerving, only spikes and the wells' hold.
+  Unit tests: leads a moving yellow, hits toward the nearest wall, goes round yellow from the wrong side,
+  leaves a taken spot for a side approach, regular enemies predicted to charge, meets a fast yellow head-on,
+  hits one heading into a wall from behind, yellow expected to keep to its routes, ambushes on a route (and
+  pursues when the spot is claimed), dodge lead, punch only close in and closing, settling comes to rest,
+  a yellow zooming by close is charged, countering expects yellow to keep its curve.
+- **Mindsets** (`mindsets.rs`, asked for by the user: "5% bluff moves for 10 secs something totally random,
+  other 10% is figuring out trajectories player is making and devising counter-trajectories on those"):
+  `ThinkingCap.mind` (`Mind { mindset, change_of_mind, next_dart }`, `Default` rolls `Mindset::at_random()`).
+  `change_minds` re-rolls every `MINDSET_SECONDS` (10): `BLUFF_CHANCE` 0.05, `COUNTER_CHANCE` 0.1, else `Planning`
+  (unit test of the odds).
+  - `Countering`: plans as usual but reads yellow by `PlayerHabits::turn_rate`: its steering is expected to keep
+    turning at that rate (`steering_round_the_curve`), so the forecast follows its curve; no ambushes (no routes).
+  - `Bluffing`: `plan_moves` leaves it alone (no strikes, no punches). `dart_about` sets `target` to a random spot
+    (`dart_spot`: `MIN_DART_DISTANCE`..`MAX_DART_DISTANCE`, 120–400 px from yellow, `DART_WALL_CLEARANCE` 80 px from
+    the walls, outside every spikes' danger distance; unit test) with `waits` (it settles there), every
+    `MIN_DART_SECONDS`..`MAX_DART_SECONDS` (0.6–1.5 s). A new bluff darts at once (`dart_right_away`).
+  - Measured (level 2, 4 unkillable reds all in caps, scripted keyboard yellow, 20 s): yellow looping the arena at
+    full speed, all `Planning`: 21, 21, 22 hard hits on yellow (≥ 350 px/s) with the charge, 19, 16, 15 without
+    (`CHARGE_WITHIN_SECONDS` 0; both with the every-strike-per-step change), punches about equal (~28). Yellow
+    circling the middle (radius 300): `Countering` 19, 19 vs `Planning` 21, 21 (no clear difference: planning
+    caps learn the circle as a route). All `Bluffing`: 0 hard hits, 0 punches. Level 9 smoke test ran clean.
+- **Player habits** (`player_habits.rs`, `PlayerHabits` resource; `remember_routes`, `remember_dodges`,
+  `remember_turns` after `PhysicsStep` while `Playing`):
+  - Routes: an 8 × 5 grid over the arena (`COLUMNS`, `ROWS`, ~200 × 180 px). Each cell keeps `seconds_spent`
+    (all cells fade by e^(−dt / `ROUTE_MEMORY_SECONDS` 20)) and `usual_velocity` (follows yellow's velocity in
+    the cell, e^(−dt / `CURRENT_MEMORY_SECONDS` 0.5)). A cell is on a route when `seconds_spent` ≥
+    `MIN_ROUTE_SECONDS` (0.4, about two passes) and |usual velocity| ≥ `MIN_ROUTE_SPEED` (300): going back and forth cancels
+    out. Forgotten `OnEnter(Playing)` (each level's layout differs).
+  - `ambush_spot`: for each route section, its middle + usual direction × `RUN_UP_DISTANCE` (so yellow comes
+    straight at the waiting ball, which has room for a run-up); at least `WALL_CLEARANCE` from walls,
+    safe, `AMBUSH_SPACING` (200) from spots other thinking caps claimed this frame; best by seconds spent /
+    (1 + distance / `AMBUSH_TRAVEL_SCALE` 500).
+  - Dodges: while an enemy within `DODGE_WATCH_DISTANCE` (250 px, edge to edge) closes on yellow faster than
+    `CHARGE_SPEED` (400), `dodge_side` follows yellow's steering · the fastest charger's direction `.perp()`
+    (−1 to its right … 1 to its left; e^(−dt / `DODGE_MEMORY_SECONDS` 3), counting only time under a charge).
+    Kept for the whole game. `dodge_lead`: on a straight-in run within 250 px, aim `DODGE_LEAD` (40 px) ×
+    `dodge_side` to that side.
+  - Turning: `turn_rate` (rad/s, counterclockwise +) follows the angle yellow's velocity turned since last frame
+    / dt, e^(−dt / `TURN_MEMORY_SECONDS` 0.4); 0 below `MIN_TURNING_SPEED` (200 px/s); each frame's rate clamped
+    to ±`MAX_TURN_RATE` (6) so a wall bounce barely counts. Unit test (a circle, then straight after a bounce).
+- **Punch** (`punch.rs`): `Punch { since_start, normal_acceleration }`; `drive_punches` (after `plan_moves`,
+  before `chase_player`) sets `Thruster.max_acceleration` to `PUNCH_THRUST` (2) × normal for `PUNCH_SECONDS`
+  (0.3), back to normal (writes only on change), and removes `Punch` after `PUNCH_COOLDOWN_SECONDS` (1.5) more.
+  Raising the thruster raises the ball's top speed, so it isn't reeling: its hit still gets the kick, and a
+  punching red can still be smashed.
+- Measured (first version: no punch, head-on or habits) with a scripted yellow (level 2, 4 reds, 15 s, 3 runs each; "caps" = every red in a thinking cap,
+  re-capped when knocked off, enemies unkillable, yellow 999 lives). Yellow patrolling a loop: regular reds never
+  caught it (0 hard contacts), bumping each other 10–13 times; thinking caps reached it 10–12 times and bumped
+  0–3 times. Yellow hunting the nearest red: thinking caps cost it 4–5 lives (regular 0–2), were hit hard 2–10
+  times (21–27) and hit walls 4–18 times (16–24). Yellow idle: thinking caps cost it 4–6 lives (regular 6–8):
+  they spread round it instead of all ramming from the middle side, but hit walls 5–7 times (18–21).
+  Mortal enemies, caps only at the start (so the extra hit counts), 25 s: hunting yellow lost 2–4 lives
+  against thinking caps, 1 against regular reds; idle yellow 7–16 vs 16–20. Levels 9 and 10 as set up
+  (5 and 6 of 8 in caps), hunting yellow, 40 s: ~12 lives lost on both; reinforcements arrived in caps.
+- Measured after punch, head-on and habits, same scripts (all 4 reds in caps, unkillable; "before" = the first
+  version): 15 s, 3 runs each. Hunting yellow lost 4–6 lives (before 2–3), idle 5–6 (4–5), with 23–30 punches per
+  run. Patrolling yellow 1 each (0–2): routes took ~10 s to show at the first threshold (3 passes), so it was
+  lowered to 2. Patrol 30 s (6 runs; before 3): 1–7 lives lost (1–4), average speed change per hard hit on yellow
+  440–683 px/s (454–496), and hits that reversed yellow's course appeared (0–4 per run, 0 before). Levels 9 and 10
+  as set up, mortal enemies, hunting yellow 40 s: 11–15 lives lost on level 9 (4 runs), 13 on level 10 (2 runs),
+  vs 10–12 before; 8–12 hits per run reversed yellow. Before `WALL_CLEARANCE`, 13–19.
+  Seen in these runs, not caused by the thinking caps: a regular turquoise between a corner well and a wall
+  (levels 8–10) grinds along the wall, sending a `WallHit` nearly every frame for 1–2 s (up to 265 enemy wall
+  hits in a run). Its keep-out zone round the well (~460 px with the margin) is wider than the well's 375 px
+  inset, and swerving from it (avoidance 1.5) outweighs `avoid_walls` (at most 1).
 
 ## Debugging tips
 
@@ -425,6 +589,14 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   Back up `main.rs` first and restore it afterwards.
 - Check that `cargo build` actually succeeded (exit code) before running: a failed link leaves the
   old binary in place, and you'll be testing stale code.
+- After a crash or power loss during a build, linking can fail with `rust-lld: error: undefined hidden
+  symbol` (half-written incremental cache). `cargo clean -p poksu` fixes it.
+- Recording a clip: insert `TimeUpdateStrategy::ManualDuration(1/60 s)` so game time advances by exactly
+  one step per frame however slowly screenshots are saved, and save a screenshot every second step
+  (30 fps). Then `ffmpeg -framerate 30 -start_number N -i f_%05d.png -frames:v 150 -vf scale=960:540
+  -c:v libwebp_anim -quality 80 -loop 0 out.webp`. ffprobe and older PIL can't read animated WebP
+  timing; check the `ANMF` chunks' durations instead. `docs/level8_gameplay.webp` was made this way
+  (24 s recorded with a bot playing yellow, busiest 5 s picked from logged hits, smashes and knockouts).
 - The game opens fullscreen on the user's screen; if a ball moves "by itself", check for real key presses first.
 - Rarely, the app segfaults or hangs during graphics startup (before any game code runs). Rerunning works.
 - Once, the window stayed 800×600 instead of going fullscreen (5 later launches were fine). If the
@@ -436,7 +608,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 
 - Up to two `Spikes`, per level, each at a `SpikesPlace` (also a component on the spikes):
   `LevelSetup.red_shredder: Option<SpikesPlace>` and `.gravity_wells: &[WellSetup { gravity, place }]`
-  (level 9 has two wells, `BottomLeftCorner` and `TopRightCorner`, both `INTENSE_GRAVITY`, and no shredder).
+  (levels 9 and 10 have two wells, `BottomLeftCorner` and `TopRightCorner`, both `INTENSE_GRAVITY`, and no shredder).
   `AboveMiddle` (0, 220; the shredder on levels 6–7, moved down from 260 at the user's request) and
   `BelowMiddle` (0, −220; the well on level 7, moved up from −260 at the user's request): off the
   middle because powerups gather there. Level 8 (asked for by the user): the well in `BottomLeftCorner`, the
@@ -492,13 +664,13 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   mass, like gravity. The strength comes from the level: 2×10⁷ on level 7 (`MILD_GRAVITY`), 5×10⁷ on
   level 8 (`INTENSE_GRAVITY`). With 5×10⁷: 1000 px: 50 px/s²; 300 px: 560; 100 px: 5000; 30 px: 55,000.
   `GravityWell::point_of_no_return(thrust)` = √(gravity / thrust), where the pull equals the thrust
-  (at 5×10⁷: yellow ~120 px, red ~140, green ~240, turquoise ~290). Unit tests (inverse square; pull at the point of no return).
+  (at 5×10⁷: yellow ~123 px, red ~140, green ~240, turquoise ~290). Unit tests (inverse square; pull at the point of no return).
   Measured: yellow with no input is pulled in from its start in ~2.2 s (level 8 with the well below the middle; ~1.2 s from the corner well). With yellow held
   in a corner for 10 s (4 runs) no enemy died in the well (after the AI changes above); dazed reds
   still fall in. `draw_gravity_well_rings` (the user asked for subtler rings that still show the inverse-square
   danger): contour rings of the pull, so they bunch up toward the well (radius =
   `point_of_no_return(player::ACCELERATION × pull share)`), with alpha ∝ pull (`RING_MAX_ALPHA` 0.3 at
-  yellow's point of no return, ~120 px at level 8, ~76 at level 7, and inside it), in `RING_COLOR`, a
+  yellow's point of no return, ~123 px at level 8, ~78 at level 7, and inside it), in `RING_COLOR`, a
   shade darker than the magenta spikes (the user asked for darker). They span 6 doublings of the pull
   outside that point (outermost nearly invisible) and 2 inside, with `rings_per_pull_doubling()` =
   gravity / `GRAVITY_FOR_ONE_RING_PER_DOUBLING` (2×10⁷), at least 1: level 7 has 8 rings, level 8
@@ -515,26 +687,29 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 
 ## Levels (`src/levels.rs`)
 
-- `LEVELS: [LevelSetup; 9]`, asked for by the user: 1: 2 reds. 2: 4 reds. 3: + 1 green. 4: 2 greens.
-  5: + turquoise. 6: + red shredder. 7: + gravity well, `MILD_GRAVITY` (2×10⁷). 8: `INTENSE_GRAVITY`
+- `LEVELS: [LevelSetup; 10]`, asked for by the user: 1: 2 reds. 2: 4 reds. 3: + 1 green. 4: 2 greens.
+  5: + turquoise, first thinking caps. 6: + red shredder. 7: + gravity well, `MILD_GRAVITY` (2×10⁷). 8: `INTENSE_GRAVITY`
   (5×10⁷), the setup the user called a good final level, with the well and shredder moved to opposite corners.
-  9: level 8 with the shredder turned into a second intense well, and two turquoise balls. Reds stay at 4 from level 2 on ("level 3 adds
+  9: level 8 with the shredder turned into a second intense well, and two turquoise balls. 10: level 9 again
+  ("similar to the ninth", the user asked); it had 70% thinking caps, until the user set both 9 and 10 to 60% "for now".
+  `LevelSetup.thinking_cap_share`: 0 on levels 1–4, then 0.1, 0.22, 0.34, 0.46, 0.6, 0.6
+  (`TWO_WELLS_THINKING_CAP_SHARE`; the user gave level 5's 10% and the 60%; the steps between are ours). Unit tests. Reds stay at 4 from level 2 on ("level 3 adds
   one green" read as cumulative); level 8 had 3 reds before levels existed. Each `LevelSetup.intro`
   explains what's new (levels 1–3 are the user's own short wording: "Mash red balls to the walls, arrow
   keys to move.", "More adversaries, plus balls provide more mass and punch.", "Beefy green one."); `show_level_intro` adds "Lives: N" and "Space: start".
 - Spawners read `Res<Level>` and `level.setup()`: `spawn_adversaries` (`red_balls`), `spawn_heavy_balls`
   (`green_balls`, `turquoise_balls`), `spawn_spikes`, `spawn_player` (`Lives(PlayerLives)`, at
   `player_start`). Each of those ball lists is the start positions (`TWO_RED_BALLS`, `FOUR_RED_BALLS`, ...).
-  Level 9 has its own (`LEVEL_9_*`): the top right well sits where the enemies usually start, so they
+  Levels 9 and 10 have their own (`TWO_WELLS_*`): the top right well sits where the enemies usually start, so they
   start in a band below it, each outside its keep-out distance, with the reds' straight paths to yellow's
   start ≥ 288 px from either well (from further right a red's path passed ~200 px under the well, and
   2 of 3 test runs lost a red there within 3 s). Corner-hold test (yellow holding up-left, 999 lives,
   4 runs): no early losses at the top right well; 1–2 reds lost in the bottom left well per run, as on
   level 8 under the same test (1–3). Powerups don't carry over: every level spawns a fresh yellow.
 - Lives: `PlayerLives` (starts at `STARTING_LIVES` 5; was 3 until the user asked for 5) is what the next level's yellow starts with.
-  `award_extra_lives` (`OnEnter(Won)`): the surviving yellow's `Lives` + `LIVES_PER_CLEARED_LEVEL` (2; was 1
-  until the user asked for 2). The win message shows "+2 lives, now N". `go_to_next_level`
-  (`OnExit(Won)`): level + 1, or after the last level (9) a new run (level 1, 5 lives). `start_new_run`
+  `award_extra_lives` (`OnEnter(Won)`): the surviving yellow's `Lives` + `LIVES_PER_CLEARED_LEVEL` (3; the user
+  asked for 2, then 3, briefly 5, then 3 again; it was 1). The win message shows "+3 lives, now N". `go_to_next_level`
+  (`OnExit(Won)`): level + 1, or after the last level (10) a new run (level 1, 5 lives). `start_new_run`
   (`OnExit(Lost)`): level 1, 5 lives. The red shredder and the gravity well's spikes each
   cost yellow one life, like a wall.
 - There's no level select: the temporary number-key jump (keys 1–8 on the intro screen, before level 9) was removed
