@@ -19,7 +19,8 @@ like a wall, for one life), and a magenta one that is also a gravity well pullin
 From level 5 some enemies wear a thinking cap (a mortarboard; 10% on level 5 up to 60% on levels 9 and 10): they're brighter,
 the cap takes their first wall hit (then they're a regular ball), and instead of charging they plan: they predict yellow's
 path and every other enemy's, cut yellow off where they can really get in time, and spread out around it together.
-They meet a fast yellow head-on, charge it when it zooms by close, punch (a short burst of double thrust) on their
+They meet a fast yellow head-on (slanted so the bounce throws it toward a wall or spikes; a yellow charging at
+one comes out to meet it), charge it when it zooms by close, punch (a short burst of double thrust) on their
 final run, and remember how the player moves: they lie in wait on its usual routes and aim for the side it usually
 dodges to. Every 10 s each rolls a mindset: 85% planning as above, 10% countering (it extrapolates the curve yellow
 is making and meets it on that), 5% bluffing (random fake darts near yellow, no strikes).
@@ -82,7 +83,7 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
 | `src/spikes.rs` | `Spikes`: fixed spinning spiky stars (custom star mesh); touching one shreds an enemy (`Shredded`, all lives lost) and throws yellow back for one life. The magenta one is also a `GravityWell` |
 | `src/random.rs` | `standard_normal()` (Box-Muller over `fastrand`), for normally distributed randomness. Unit test |
 | `src/thinking_caps.rs` | `ThinkingCap` (an enemy that plans, with one extra hit): handing them out per level, the cap look (observers), brighter color |
-| `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on, charge a zooming yellow, ambushes on yellow's routes, coordinate, when to punch), `settle_at`. Unit tests |
+| `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on (slanted toward yellow's danger), meeting a yellow that charges at it, charge a zooming yellow, ambushes on yellow's routes, coordinate, when to punch), `settle_at`. Unit tests |
 | `src/mindsets.rs` | `Mindset` (`Planning` / `Countering` / `Bluffing`) and `Mind` (in `ThinkingCap`): rolled every 10 s (`change_minds`); bluffers' random darts (`dart_about`). Unit tests |
 | `src/player_habits.rs` | `PlayerHabits`: what the enemies remember of how yellow moves (routes on a coarse grid, which way it dodges, how fast it's turning now). Unit tests |
 | `src/punch.rs` | `Punch`: a thinking cap's burst of double thrust, then a cooldown (`drive_punches`). Unit test |
@@ -487,12 +488,39 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
      bluffers `predict_settling_at` their dart spot.
   3. Thinking caps plan closest-to-yellow first; each planned one's path (`predict_heading_for` its target)
      (or `predict_settling_at` its ambush spot) joins the forecasts for the next. `Planner::plan` returns a
-     `Move` (`Strike { head_for, straight_in }`, `Ambush { spot }`, `Pursue { head_for }`). For each step,
+     `Move` (`Strike { head_for, straight_in }`, `Ambush { spot }`, `Pursue { head_for }`).
+     **Meeting a charge** comes first (asked for by the user: "collide the player head-on when the player is
+     charging towards", "make the resulting bounce happen at the inconvenience of the player"). `charge_at_me`:
+     yellow's predicted path (segments from now through each step) comes within touching + `AIMED_AT_MARGIN`
+     (40 px) of this ball, coming at it, zooming there. Then `meet_the_charge`: when they'll meet (gap along
+     yellow's path / closing speed), and how far beside yellow's path this ball is then (`PlayerForecast::at`
+     interpolates the forecast between steps). Only that offset decides the slant of the hit, not where along
+     the path they meet, so it **lines up**: for each of `head_on_slants` (best first) the contact spot, which
+     must be safe and free, and whose offset it must be able to reach in time (half the full-thrust sideways
+     distance, since it brakes too; or within `SLANT_TOLERANCE` 5 px). `line_up_and_charge`: sideways a
+     critically damped spring onto that offset (frequency `LINE_UP_QUICKNESS` 5 / seconds left, clamped to
+     6–`MAX_LINE_UP_FREQUENCY` 30 rad/s, drag made up for), the rest of its thrust straight at yellow along its
+     path; the `Move` is a `Strike` (`straight_in`, so it punches) at a point that way. No slant in reach but
+     in yellow's path anyway: it holds its offset and charges. Otherwise `None`, and it plans as below.
+     Why not the step search: a zooming yellow covers ~150 px per 0.1 s step, so the moment a head-on was
+     reachable fell between steps, and the charge (below) then aimed at yellow's predicted position *past* the
+     ball: it backed off along yellow's path, softening the hit (unit test: from 400 px it went to (122, −292),
+     from 100 px to (752, −300), i.e. ran away). Heading at full thrust for a slanted contact spot (tried first)
+     overshot sideways in the last frames, and the slant collapsed to ~20°.
+     **`head_on_slants`**: turns of the push (`Strike::approach`, the way the hit throws yellow) away from
+     straight back, `HEAD_ON_SLANTS` (0, ±0.3, ±0.6, ±0.9 rad; more is too glancing: at 52° a red's and
+     yellow's centers pass 23 px apart, and each pixel is ~3° of slant), ranked by closing speed along the push
+     (this ball at its current speed) × push · toward yellow's nearest danger: how hard the bounce throws yellow
+     toward it. Only those at least as good as straight on. Danger behind yellow → straight; to its side →
+     ~50° toward it; ahead → the most glancing (it slows yellow least). Used by the meeting and by the head-on
+     strike below. Unit tests. Known wrinkle: right between two equally near walls (yellow's start line y = 0)
+     the nearest danger flips as yellow wobbles, and the cap's offset with it; it ends up about straight on.
+     For each step,
      `strikes_at` lists every safe, free strike, best first, and the first one it can reach then wins (it used to
      try only the best one, so an unreachable head-on hid a reachable side hit). First **head-on**: if yellow's
      predicted speed there is ≥ `ZOOMING_SPEED` (400) and
      it isn't heading within 60° of its nearest danger (`INTO_DANGER`; then a hit from behind drives it in),
-     approach = −its heading, lined up `RUN_UP_DISTANCE` (200 px) ahead for a run-up. Then `APPROACH_TURNS`
+     approach = −its heading turned by each of `head_on_slants`, lined up `RUN_UP_DISTANCE` (200 px) ahead for a run-up. Then `APPROACH_TURNS`
      (0, ±0.6, ±1.3 rad) away from `toward_nearest_danger` (nearest wall face or spikes reach from yellow's
      predicted position), lined up `LINE_UP_DISTANCE` behind. Last, the **charge**: if yellow is zooming and the
      step ends within `CHARGE_WITHIN_SECONDS` (0.6), approach = straight from this ball to yellow's predicted
@@ -518,7 +546,10 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   leaves a taken spot for a side approach, regular enemies predicted to charge, meets a fast yellow head-on,
   hits one heading into a wall from behind, yellow expected to keep to its routes, ambushes on a route (and
   pursues when the spot is claimed), dodge lead, punch only close in and closing, settling comes to rest,
-  a yellow zooming by close is charged, countering expects yellow to keep its curve.
+  a yellow zooming by close is charged, countering expects yellow to keep its curve, head-on hits slant toward
+  yellow's danger (straight back when it's behind, never away from it), a charging yellow is met head-on at a
+  slant (the red follows its plan frame by frame: never backs off, meets it coming at it, push ≥ 30° toward the
+  wall), met straight on from close by, the forecast between steps.
 - **Mindsets** (`mindsets.rs`, asked for by the user: "5% bluff moves for 10 secs something totally random,
   other 10% is figuring out trajectories player is making and devising counter-trajectories on those"):
   `ThinkingCap.mind` (`Mind { mindset, change_of_mind, next_dart }`, `Default` rolls `Mindset::at_random()`).
@@ -579,6 +610,17 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   (levels 8–10) grinds along the wall, sending a `WallHit` nearly every frame for 1–2 s (up to 265 enemy wall
   hits in a run). Its keep-out zone round the well (~460 px with the margin) is wider than the well's 375 px
   inset, and swerving from it (avoidance 1.5) outweighs `avoid_walls` (at most 1).
+- Measured meeting a charge (level 2, all 4 reds in caps and `Planning`, unkillable, yellow 999 lives, keyboard-
+  scripted yellow, 30 s; a "charge" = a hit with yellow ≥ 400 px/s into a non-dazed cap, ≥ 350 px/s impact,
+  repeated contact within 0.25 s counted once). "Long charges" (yellow locks the arrow keys toward a cap
+  ≥ 250 px away for 0.9 s or until a hit), 4 runs, before → after: caps came at yellow in 67/88 → 72/89
+  charges, backed off 11 → 6; yellow's velocity toward its nearest wall rose by 149 → 338 px/s per charge on
+  average; a yellow wall hit followed within 0.7 s after 20% → 35% of charges. "Hunting" (yellow steers at the
+  nearest cap every frame: close-range fights), 3 runs: came at it 24/52 → 52/78, backed off 20 → 4, toward
+  the wall +100 → +280 px/s. Level 4 (green caps): greens met yellow at 37–76° and threw it toward a wall at up
+  to ~1500 px/s. Yellow wall hits per run didn't change clearly (~20 either way, noisy). Two in-between
+  versions were measured and dropped: heading for the slanted contact spot (sideways overshoot, ~25° slants;
+  toward the wall +240) and aiming 80 px past it.
 
 ## Debugging tips
 

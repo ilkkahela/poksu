@@ -11,10 +11,15 @@
 //! 3. Along the yellow ball's predicted path, it looks for the earliest moment it can really be
 //!    there, with its own thrust and drag: the most realistic way to cut the player off. When the
 //!    yellow ball moves fast, it meets it head-on, from a spot far enough ahead to build up speed:
-//!    that knocks the player right off its course. Otherwise (and when the player is heading into
-//!    danger anyway), it hits from the side away from the yellow ball's nearest danger (a wall or
-//!    spikes), to drive the player into it. And when the yellow ball comes zooming by close, so
-//!    there's no time for any of that, it charges it straight from where it is.
+//!    that knocks the player right off its course. Slanted, if that bounces the yellow ball toward
+//!    its nearest danger (a wall or spikes). Otherwise (and when the player is heading into danger
+//!    anyway), it hits from the side away from that danger, to drive the player into it. And when
+//!    the yellow ball comes zooming by close, so there's no time for any of that, it charges it
+//!    straight from where it is.
+//!
+//!    But first: when the yellow ball is charging at this very ball, it meets it head-on. It
+//!    lines up just beside the yellow ball's path, so the hit slants and bounces the yellow ball
+//!    toward its nearest danger, and charges at it along the path.
 //! 4. A spot another enemy will be at by then is taken: two red balls that meet pop apart, and a
 //!    red ball that runs into a heavy one is flung away. So it comes in slanted, or from the side,
 //!    or further along the player's path. The thinking cap closest to the yellow ball plans first,
@@ -68,6 +73,24 @@ const INTO_DANGER: f32 = 0.5;
 /// To meet the yellow ball head-on, a thinking cap lines up this many pixels ahead of it, to have
 /// room to build up speed: a red ball gets from a standstill to about 730 px/s over it.
 const RUN_UP_DISTANCE: f32 = 200.0;
+/// A head-on hit can come in at a slant, so the bounce throws the yellow ball sideways, toward its
+/// nearest danger (the user asked for the bounce to be at the player's inconvenience). The slants
+/// tried, in radians away from straight back the way it came: up to about 50°. Any more and the
+/// hit gets too glancing to count on: at 50° the balls' centers pass about 23 px apart (red and
+/// yellow), less than a red ball's diameter.
+const HEAD_ON_SLANTS: [f32; 7] = [0.0, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9];
+/// The yellow ball is charging at a thinking cap when its path runs into it, or nearly: within this
+/// many pixels of touching (the player may aim a little off). Then it comes out to meet it.
+const AIMED_AT_MARGIN: f32 = 40.0;
+/// Meeting a charge, a thinking cap slides across to the right distance beside the yellow ball's
+/// path like a critically damped spring (see `line_up_and_charge`), quick enough to settle within
+/// the time left: its frequency (radians per second) is this many over the seconds left (at 5,
+/// it's within 5% by then),
+const LINE_UP_QUICKNESS: f32 = 5.0;
+/// but at most this: any quicker and it would overshoot from one frame to the next.
+const MAX_LINE_UP_FREQUENCY: f32 = 30.0;
+/// Lined up this close (pixels), it's lined up: each pixel is about 3° of slant at the most.
+const SLANT_TOLERANCE: f32 = 5.0;
 /// Other ways to come at the yellow ball, as turns (radians) away from straight toward its nearest
 /// danger, best first: straight, slanted by 35°, then from the side, 75° off. Two red balls that
 /// hit the yellow ball 75° apart don't get in each other's way (see `ELBOW_ROOM`).
@@ -185,10 +208,29 @@ fn predict(mut ball: Mover, mut thrust_at: impl FnMut(usize, &Mover) -> Vec2) ->
     })
 }
 
-/// Where the yellow ball will be, and how fast it will go, at the end of each step.
+/// Where the yellow ball will be, and how fast it will go, at the end of each step (and now).
 struct PlayerForecast {
     positions: Path,
     velocities: Path,
+    position_now: Vec2,
+    velocity_now: Vec2,
+}
+
+impl PlayerForecast {
+    /// Where the yellow ball will be `seconds` from now (within the plan), and how fast it will
+    /// go: in between the ends of the steps, along a straight line.
+    fn at(&self, seconds: f32) -> (Vec2, Vec2) {
+        let step = step_at(seconds);
+        let (position_before, velocity_before) = match step {
+            0 => (self.position_now, self.velocity_now),
+            _ => (self.positions[step - 1], self.velocities[step - 1]),
+        };
+        let into_the_step = (seconds / STEP_SECONDS - step as f32).clamp(0.0, 1.0);
+        (
+            position_before.lerp(self.positions[step], into_the_step),
+            velocity_before.lerp(self.velocities[step], into_the_step),
+        )
+    }
 }
 
 /// Where the yellow ball will be, if the player steers it as `steering_at(seconds_ahead,
@@ -204,6 +246,8 @@ fn predict_player(
     let mut forecast = PlayerForecast {
         positions: [Vec2::ZERO; STEPS],
         velocities: [Vec2::ZERO; STEPS],
+        position_now: player.position,
+        velocity_now: player.velocity,
     };
     for step in 0..STEPS {
         let seconds_ahead = step as f32 * STEP_SECONDS;
@@ -360,7 +404,6 @@ impl Move {
 /// One thinking cap making its plan, and everything it keeps in mind.
 struct Planner<'a> {
     me: Mover,
-    player_now: Vec2,
     player_radius: f32,
     player: &'a PlayerForecast,
     /// Which way the yellow ball's nearest danger is, at each step of its path.
@@ -379,10 +422,18 @@ struct Planner<'a> {
 }
 
 impl Planner<'_> {
-    /// What to do now: go for the earliest strike it can make in time, the best way it can make
-    /// then. If it can't make any within the plan, lie in wait on the player's route, or else head
-    /// for where the player will be by then. `None` if no strike is safe and free.
+    /// What to do now. If the yellow ball is charging at this ball, meet it. Otherwise go for the
+    /// earliest strike it can make in time, the best way it can make then. If it can't make any
+    /// within the plan, lie in wait on the player's route, or else head for where the player will
+    /// be by then. `None` if no strike is safe and free.
     fn plan(&self) -> Option<Move> {
+        let meeting = self
+            .charge_at_me()
+            .and_then(|step| self.meet_the_charge(step));
+        if meeting.is_some() {
+            return meeting;
+        }
+
         let mut pursuit = None;
         for step in 0..STEPS {
             let mut best_way = None;
@@ -407,18 +458,23 @@ impl Planner<'_> {
     }
 
     /// Every safe, free way to hit the yellow ball at the end of `step`, best first: head-on when
-    /// it's zooming, then as straight toward its nearest danger as possible, and last, when it's
-    /// zooming by soon (`CHARGE_WITHIN_SECONDS`), a charge straight from where this ball is.
+    /// it's zooming (slanted to throw it toward its nearest danger, see `head_on_slants`), then
+    /// as straight toward its nearest danger as possible, and last, when it's zooming by soon
+    /// (`CHARGE_WITHIN_SECONDS`), a charge straight from where this ball is.
     fn strikes_at(&self, step: usize) -> impl Iterator<Item = Strike> + '_ {
         let player_at = self.player.positions[step];
         let velocity = self.player.velocities[step];
         let toward_danger = self.toward_danger[step];
-        let touching_distance = self.me.radius + self.player_radius;
+        let touching_distance = self.touching_distance();
 
         let heading = velocity.normalize_or_zero();
         let zooming = velocity.length() >= ZOOMING_SPEED;
         let heading_into_danger = heading.dot(toward_danger) >= INTO_DANGER;
-        let head_on = (zooming && !heading_into_danger).then_some((-heading, RUN_UP_DISTANCE));
+        let head_on = (zooming && !heading_into_danger)
+            .then(|| self.head_on_slants(velocity, toward_danger))
+            .into_iter()
+            .flatten()
+            .map(move |slant| (slant * -heading, RUN_UP_DISTANCE));
         let toward_the_danger = APPROACH_TURNS.into_iter().map(move |turn| {
             let approach = Rot2::radians(turn) * toward_danger;
             (approach, adversary::LINE_UP_DISTANCE)
@@ -439,6 +495,136 @@ impl Planner<'_> {
             .filter(move |strike| {
                 self.is_safe(strike.contact) && !self.is_taken(strike.contact, step)
             })
+    }
+
+    /// How far apart this ball's center and the yellow ball's are when they touch.
+    fn touching_distance(&self) -> f32 {
+        self.me.radius + self.player_radius
+    }
+
+    /// The ways to slant a head-on hit on the yellow ball going at `velocity` (see
+    /// `HEAD_ON_SLANTS`), best first: the ones that throw it hardest toward its nearest danger
+    /// (`toward_danger`), down to straight on. Slants that would throw it away from it don't count.
+    ///
+    /// A hit pushes the yellow ball along the line through both centers (the push: see
+    /// `Strike::approach`), the harder the faster the two close in along it. Straight on, that's
+    /// straight back the way it came. A slanted hit closes in a little slower, but throws it
+    /// sideways: when its nearest danger is to the side, that's what hurts.
+    fn head_on_slants(&self, velocity: Vec2, toward_danger: Vec2) -> impl Iterator<Item = Rot2> {
+        let straight_back = -velocity.normalize_or_zero();
+        // This ball comes in about as fast as it goes now.
+        let my_speed = self.me.velocity.length();
+        let toward_danger_by = |slant: Rot2| {
+            let push = slant * straight_back;
+            let closing_speed = my_speed - velocity.dot(push);
+            closing_speed * push.dot(toward_danger)
+        };
+
+        let straight_on = toward_danger_by(Rot2::IDENTITY);
+        let mut slants = HEAD_ON_SLANTS.map(|radians| {
+            let slant = Rot2::radians(radians);
+            (toward_danger_by(slant), slant)
+        });
+        slants.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+        slants
+            .into_iter()
+            .take_while(move |&(how_hard, _)| how_hard >= straight_on)
+            .map(|(_, slant)| slant)
+    }
+
+    /// Is the yellow ball charging at this ball? Then this is the planning step in which it runs
+    /// into it: zooming at it, on a path that runs into it where it is now, or nearly (see
+    /// `AIMED_AT_MARGIN`).
+    fn charge_at_me(&self) -> Option<usize> {
+        let reach = self.touching_distance() + AIMED_AT_MARGIN;
+        let mut from = self.player.position_now;
+        for step in 0..STEPS {
+            let to = self.player.positions[step];
+            let closest = closest_point_on_segment(from, to, self.me.position);
+            if closest.distance(self.me.position) <= reach {
+                let velocity = self.player.velocities[step];
+                let coming_at_me = (self.me.position - from).dot(velocity) > 0.0;
+                return (coming_at_me && velocity.length() >= ZOOMING_SPEED).then_some(step);
+            }
+            from = to;
+        }
+        None
+    }
+
+    /// Meet the yellow ball that's charging at this ball, getting here around planning step `step`:
+    /// line up beside its path and charge at it along the path. How far beside decides how the hit
+    /// slants (see `head_on_slants`): it lines up for the best slant it can still make in time.
+    /// Where along the path they meet hardly matters, the yellow ball comes to it anyway. `None`
+    /// if there's no safe, free way to meet it, or no time to get in its way.
+    fn meet_the_charge(&self, step: usize) -> Option<Move> {
+        let velocity = self.player.velocities[step];
+        let heading = velocity.normalize();
+        // To the yellow ball's left, as it goes.
+        let across = heading.perp();
+        let touching_distance = self.touching_distance();
+
+        // When they'll meet, closing in along its path.
+        let ahead_of_it = (self.me.position - self.player.position_now).dot(heading);
+        let closing_speed = (self.player.velocity_now - self.me.velocity).dot(heading);
+        let seconds_left = ((ahead_of_it - touching_distance) / closing_speed.max(1.0))
+            .clamp(0.0, STEPS as f32 * STEP_SECONDS);
+        let (player_then, _) = self.player.at(seconds_left);
+        let step_then = step_at(seconds_left);
+        // How far to the left of its path this ball is.
+        let beside = (self.me.position - player_then).dot(across);
+
+        let can_line_up = |wanted_beside: f32| {
+            let still_to_go = wanted_beside - beside;
+            let toward = across * still_to_go.signum();
+            let full_thrust_across = self
+                .me
+                .advanced(toward * self.me.max_acceleration, seconds_left);
+            // Half of what full thrust would cover: it has to brake again, too.
+            let reach = (full_thrust_across.position - self.me.position).dot(toward) / 2.0;
+            still_to_go.abs() <= reach.max(SLANT_TOLERANCE)
+        };
+        // For each slant: where this ball has to be when they touch (just ahead of the yellow ball,
+        // turned by the slant), and how far beside its path that is. That's on the side opposite
+        // the way the hit throws the yellow ball.
+        let lined_up = self
+            .head_on_slants(velocity, self.toward_danger[step_then])
+            .map(|slant| player_then + slant * heading * touching_distance)
+            .filter(|&contact| self.is_safe(contact) && !self.is_taken(contact, step_then))
+            .map(|contact| (contact - player_then).dot(across))
+            .find(|&wanted_beside| can_line_up(wanted_beside));
+        // No time to line up for any of them: if it's in the way anyway, hold that line.
+        let in_its_way = beside.abs() < touching_distance;
+        let wanted_beside = lined_up.or(in_its_way.then_some(beside))?;
+
+        let steering = self.line_up_and_charge(beside, wanted_beside, heading, seconds_left);
+        Some(Move::Strike {
+            // Somewhere far enough that way.
+            head_for: self.me.position + steering * ahead_of_it.max(touching_distance),
+            straight_in: true,
+        })
+    }
+
+    /// Steering to slide across to `wanted_beside` the yellow ball's path (from `beside` it now,
+    /// to its left; `heading` is the yellow ball's), easing in like a critically damped spring
+    /// quick enough to be there in `seconds_left` (as in `settle_at`), and with the rest of its
+    /// thrust, charge at it along the path.
+    fn line_up_and_charge(
+        &self,
+        beside: f32,
+        wanted_beside: f32,
+        heading: Vec2,
+        seconds_left: f32,
+    ) -> Vec2 {
+        let across = heading.perp();
+        let frequency =
+            (LINE_UP_QUICKNESS / seconds_left).clamp(SETTLE_FREQUENCY, MAX_LINE_UP_FREQUENCY);
+        let sideways_speed = self.me.velocity.dot(across);
+        let spring = (wanted_beside - beside) * frequency.powi(2);
+        let damping = -sideways_speed * 2.0 * frequency;
+        // Drag slows it down sideways too, and its thrust has to make up for that.
+        let wanted_acceleration = spring + damping + sideways_speed * self.me.drag;
+        let sideways = (wanted_acceleration / self.me.max_acceleration).clamp(-1.0, 1.0);
+        across * sideways - heading * (1.0 - sideways.powi(2)).sqrt()
     }
 
     /// Inside the arena, and clear of every spikes' danger zone.
@@ -498,8 +684,8 @@ impl Planner<'_> {
     /// the ball to pass it by.
     fn around_the_player(&self, point: Vec2) -> Vec2 {
         let clearance = self.me.radius + self.player_radius + PASSING_ROOM;
-        let closest = closest_point_on_segment(self.me.position, point, self.player_now);
-        let offset = closest - self.player_now;
+        let closest = closest_point_on_segment(self.me.position, point, self.player.position_now);
+        let offset = closest - self.player.position_now;
         if offset.length() >= clearance {
             return point;
         }
@@ -508,7 +694,7 @@ impl Planner<'_> {
         let side = offset
             .try_normalize()
             .unwrap_or_else(|| (point - self.me.position).perp().normalize_or(Vec2::Y));
-        self.player_now + side * clearance
+        self.player.position_now + side * clearance
     }
 
     /// Can it get all the way along `route` within `seconds`, at full thrust? Only its speed
@@ -554,6 +740,11 @@ impl Planner<'_> {
 /// How long from now until the end of planning step `step`.
 fn seconds_to_end_of(step: usize) -> f32 {
     (step + 1) as f32 * STEP_SECONDS
+}
+
+/// The planning step that the moment `seconds` from now falls in (the last one, if it's later).
+fn step_at(seconds: f32) -> usize {
+    ((seconds / STEP_SECONDS).ceil() as usize).clamp(1, STEPS) - 1
 }
 
 /// Close enough to the yellow ball to punch (`PUNCH_RANGE`), and closing in.
@@ -677,7 +868,6 @@ pub fn plan_moves(
         };
         let plan = Planner {
             me,
-            player_now: yellow.position,
             player_radius: yellow.radius,
             player: &reading.forecast,
             toward_danger: &reading.toward_danger,
@@ -765,17 +955,21 @@ mod tests {
         dodge_side: f32,
     }
 
-    /// The plan of a red ball at `me`, with the yellow ball as given, steering `steering`, on an
-    /// arena without spikes.
+    /// The plan of a red ball standing at `me`, with the yellow ball as given, steering
+    /// `steering`, on an arena without spikes.
     fn plan_with(me: Vec2, yellow: Mover, steering: Vec2, around: Surroundings) -> Option<Move> {
+        plan_for(red_ball_at(me), yellow, steering, around)
+    }
+
+    /// The plan of the ball `me`, as `plan_with` (but it may be moving).
+    fn plan_for(me: Mover, yellow: Mover, steering: Vec2, around: Surroundings) -> Option<Move> {
         let steering_at = steering_by_habit(steering, |_| around.usual_velocity);
         let player = predict_player(yellow, steering_at, &ARENA);
         let toward_danger = player
             .positions
             .map(|position| toward_nearest_danger(position, &ARENA, &[]));
         Planner {
-            me: red_ball_at(me),
-            player_now: yellow.position,
+            me,
             player_radius: PLAYER_RADIUS,
             player: &player,
             toward_danger: &toward_danger,
@@ -893,6 +1087,109 @@ mod tests {
         // It goes for the spot right in front of the yellow ball, on its line, to hit it head-on.
         assert!(target.y.abs() < 5.0, "target {target}");
         assert!(target.x > -300.0 && target.x < 300.0, "target {target}");
+    }
+
+    #[test]
+    fn a_head_on_hit_is_slanted_to_bounce_the_yellow_ball_toward_its_danger() {
+        // A red ball coming at the yellow ball at 500 px/s (only its speed counts here).
+        let player = predict_player(
+            yellow_ball(Vec2::ZERO, Vec2::ZERO),
+            |_, _| Vec2::ZERO,
+            &ARENA,
+        );
+        let planner = Planner {
+            me: Mover {
+                velocity: Vec2::new(-500.0, 0.0),
+                ..red_ball_at(Vec2::new(300.0, 0.0))
+            },
+            player_radius: PLAYER_RADIUS,
+            player: &player,
+            toward_danger: &[Vec2::ZERO; STEPS],
+            no_go_zones: Vec::new(),
+            arena: &ARENA,
+            others: &[],
+            route_sections: &[],
+            claimed_ambushes: &[],
+            dodge_side: 0.0,
+        };
+        let zooming_right = Vec2::new(1500.0, 0.0);
+        let pushes = |toward_danger: Vec2| -> Vec<Vec2> {
+            planner
+                .head_on_slants(zooming_right, toward_danger)
+                .map(|slant| slant * Vec2::NEG_X)
+                .collect()
+        };
+
+        // Its danger is behind it: straight back is best, every slant pushes it there less.
+        assert_eq!(pushes(Vec2::NEG_X), [Vec2::NEG_X]);
+        // Its danger is above it: slanted to throw it up, and never down.
+        let up = pushes(Vec2::Y);
+        assert!(up[0].y > 0.7 && up[0].x < 0.0, "{up:?}");
+        assert!(up.iter().all(|push| push.y >= 0.0), "{up:?}");
+        assert_eq!(up.last(), Some(&Vec2::NEG_X));
+    }
+
+    #[test]
+    fn a_yellow_ball_charging_at_it_is_met_head_on_at_a_slant() {
+        // The yellow ball zooms right, 150 px above the bottom wall (its nearest danger), straight
+        // at a red ball standing 400 px ahead. The red ball follows its plan, frame by frame.
+        let mut yellow = yellow_ball(Vec2::new(-300.0, -300.0), Vec2::new(1500.0, 0.0));
+        let mut me = red_ball_at(Vec2::new(100.0, -300.0));
+        let frame_seconds = 1.0 / 144.0;
+        while me.position.distance(yellow.position) > me.radius + PLAYER_RADIUS {
+            let plan = plan_for(me, yellow, Vec2::X, Surroundings::default());
+            let Some(Move::Strike {
+                head_for,
+                straight_in: true,
+            }) = plan
+            else {
+                panic!("{plan:?}");
+            };
+            // Never backing off.
+            assert!(head_for.x <= me.position.x + 1e-3, "heads for {head_for}");
+            me = me.advanced(me.thrust_toward(head_for), frame_seconds);
+            yellow = yellow.advanced(Vec2::X * yellow.max_acceleration, frame_seconds);
+        }
+
+        // It meets it coming at it,
+        assert!(me.velocity.x < -300.0, "{me:?}");
+        // from just above its path: the hit pushes the yellow ball down toward the wall, slanted
+        // by at least 30°.
+        let push = (yellow.position - me.position).normalize();
+        assert!(push.x < 0.0 && push.y < -0.5, "push {push}");
+    }
+
+    #[test]
+    fn a_yellow_ball_charging_at_it_from_close_by_is_met_straight_on() {
+        // Too close to step aside for a slant: it lunges straight at it.
+        let yellow = yellow_ball(Vec2::new(-100.0, -300.0), Vec2::new(1500.0, 0.0));
+        let plan = plan_with(
+            Vec2::new(0.0, -300.0),
+            yellow,
+            Vec2::X,
+            Surroundings::default(),
+        );
+        let Some(Move::Strike {
+            head_for,
+            straight_in: true,
+        }) = plan
+        else {
+            panic!("{plan:?}");
+        };
+        assert!(head_for.x < 0.0, "heads for {head_for}");
+    }
+
+    #[test]
+    fn between_the_planning_steps_the_yellow_ball_moves_along_a_straight_line() {
+        let yellow = yellow_ball(Vec2::ZERO, Vec2::new(1000.0, 0.0));
+        let forecast = predict_player(yellow, |_, _| Vec2::X, &ARENA);
+        assert_eq!(forecast.at(0.0), (Vec2::ZERO, Vec2::new(1000.0, 0.0)));
+        assert_eq!(forecast.at(0.2).0, forecast.positions[1]);
+        let (halfway, _) = forecast.at(0.25);
+        assert!(
+            halfway.distance(forecast.positions[1].midpoint(forecast.positions[2])) < 1e-3,
+            "{halfway}"
+        );
     }
 
     #[test]
