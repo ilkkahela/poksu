@@ -31,6 +31,11 @@
 //!    routes, facing the way the player comes along it, for a head-on hit. With no route known
 //!    yet, it heads for where the yellow ball will be at the end of the plan. If no spot is safe
 //!    and free, it charges like a regular enemy.
+//! 7. On guard duty (see `guards.rs`), it doesn't hunt the yellow ball: it stands between the
+//!    yellow ball and the powerup it guards, a little way out from the powerup, sliding round to
+//!    stay in the way. It still meets a yellow ball that charges at it (step 3), and when the
+//!    yellow ball comes close to the powerup, it strikes, to throw it away from the powerup
+//!    (instead of toward its danger).
 //!
 //! The plan only says where to head (`ThinkingCap::target`, and whether to wait there).
 //! `chase_player` still steers it around walls, spikes, wells and the other enemies (except while
@@ -48,6 +53,7 @@ use crate::mindsets::Mindset;
 use crate::physics::{Body, Steering, Thruster, Velocity};
 use crate::player::Player;
 use crate::player_habits::{self, PlayerHabits, RouteSection};
+use crate::powerups::Powerup;
 use crate::punch::Punch;
 use crate::smash::Dazed;
 use crate::spikes::{self, GravityWell, Spikes, closest_point_on_segment};
@@ -126,6 +132,19 @@ const AMBUSH_TRAVEL_SCALE: f32 = 500.0;
 /// Lying in wait, a ball eases to rest at its spot as if on a spring of this frequency (radians per
 /// second), critically damped so it doesn't overshoot: once near, it settles in about 0.7 s.
 const SETTLE_FREQUENCY: f32 = 6.0;
+
+/// A guard (see `guards.rs`) stands this many pixels (center to center) out from its powerup,
+/// toward the yellow ball: in its way, and with the inside track as the yellow ball goes round.
+const GUARD_DISTANCE: f32 = 120.0;
+/// As the yellow ball goes round the powerup, the post leads it round by this many seconds: a ball
+/// easing toward a moving spot (see `settle_at`) trails it by 2 / `SETTLE_FREQUENCY` seconds.
+const GUARD_LEAD_SECONDS: f32 = 2.0 / SETTLE_FREQUENCY;
+/// But by this much at most (radians, about 45°): close to the powerup, the yellow ball's way round
+/// it is fast, and can change any moment.
+const MAX_GUARD_LEAD: f32 = 0.8;
+/// When the yellow ball will come this close to the powerup (pixels, center to center), the guard
+/// goes out to strike it.
+const GUARD_ZONE: f32 = 250.0;
 
 pub struct TacticsPlugin;
 
@@ -363,6 +382,11 @@ fn toward_nearest_danger(position: Vec2, arena: &Arena, spikes: &[Vec2]) -> Vec2
         .map_or(Vec2::ZERO, |(direction, _)| direction)
 }
 
+/// Which way is away from `point`, at each step of `path`.
+fn away_from(point: Vec2, path: &Path) -> Path {
+    path.map(|position| (position - point).normalize_or_zero())
+}
+
 /// One way to hit the yellow ball: be at `contact` (touching it), moving along `approach`, the
 /// way the hit will push it. From the wrong side, line up `line_up_distance` behind the contact
 /// spot first.
@@ -390,6 +414,8 @@ enum Move {
     /// The yellow ball is out of reach, and none of its routes is known: head for where it will be
     /// at the end of the plan.
     Pursue { head_for: Vec2 },
+    /// On guard duty: stand at `post`, in the yellow ball's way to the powerup.
+    Guard { post: Vec2 },
 }
 
 impl Move {
@@ -397,7 +423,13 @@ impl Move {
         match self {
             Move::Strike { head_for, .. } | Move::Pursue { head_for } => head_for,
             Move::Ambush { spot } => spot,
+            Move::Guard { post } => post,
         }
+    }
+
+    /// Come to rest at the target (see `settle_at`), instead of rushing at it.
+    fn waits(self) -> bool {
+        matches!(self, Move::Ambush { .. } | Move::Guard { .. })
     }
 }
 
@@ -406,8 +438,9 @@ struct Planner<'a> {
     me: Mover,
     player_radius: f32,
     player: &'a PlayerForecast,
-    /// Which way the yellow ball's nearest danger is, at each step of its path.
-    toward_danger: &'a Path,
+    /// Which way a hit should throw the yellow ball, at each step of its path: toward its nearest
+    /// danger, or on guard duty, away from the powerup.
+    throw_toward: &'a Path,
     /// Spikes, and how close (center to center) this ball lets itself come to each.
     no_go_zones: Vec<(Vec2, f32)>,
     arena: &'a Arena,
@@ -415,23 +448,29 @@ struct Planner<'a> {
     others: &'a [Forecast],
     /// The player's usual routes (see `PlayerHabits`),
     route_sections: &'a [RouteSection],
-    /// and where other thinking caps already lie in wait on them.
+    /// and where other thinking caps already lie in wait, on them or on guard.
     claimed_ambushes: &'a [Vec2],
     /// Which way the player usually dodges (see `PlayerHabits::dodge_side`).
     dodge_side: f32,
+    /// Where the powerup it guards is, if it's on guard duty (see `guards.rs`).
+    guarding: Option<Vec2>,
 }
 
 impl Planner<'_> {
-    /// What to do now. If the yellow ball is charging at this ball, meet it. Otherwise go for the
-    /// earliest strike it can make in time, the best way it can make then. If it can't make any
-    /// within the plan, lie in wait on the player's route, or else head for where the player will
-    /// be by then. `None` if no strike is safe and free.
+    /// What to do now. If the yellow ball is charging at this ball, meet it. On guard duty, guard
+    /// the powerup. Otherwise go for the earliest strike it can make in time, the best way it can
+    /// make then. If it can't make any within the plan, lie in wait on the player's route, or else
+    /// head for where the player will be by then. `None` if no strike is safe and free.
     fn plan(&self) -> Option<Move> {
         let meeting = self
             .charge_at_me()
             .and_then(|step| self.meet_the_charge(step));
         if meeting.is_some() {
             return meeting;
+        }
+
+        if let Some(guarding) = self.guarding.and_then(|powerup| self.guard(powerup)) {
+            return Some(guarding);
         }
 
         let mut pursuit = None;
@@ -457,26 +496,84 @@ impl Planner<'_> {
             .or(pursuit)
     }
 
+    /// Guard the powerup at `powerup`: when the yellow ball comes for it (within `GUARD_ZONE` of
+    /// it), strike it there, the earliest it can (see `guarding_strike`). Otherwise stand at its
+    /// post, in the yellow ball's way. `None` if the post isn't safe: then it plans as usual.
+    fn guard(&self, powerup: Vec2) -> Option<Move> {
+        let strike = (0..STEPS)
+            .filter(|&step| self.player.positions[step].distance(powerup) <= GUARD_ZONE)
+            .find_map(|step| self.guarding_strike(step));
+        if strike.is_some() {
+            return strike;
+        }
+
+        let post = self.guard_post(powerup);
+        self.is_safe(post).then_some(Move::Guard { post })
+    }
+
+    /// A guard hits the yellow ball one way only: straight from the powerup's side, to throw it
+    /// straight away from it (see `throw_toward`). It never goes round the yellow ball to line up:
+    /// that would leave the powerup open. This strike at the end of `step`, if it's safe and free,
+    /// and it can get there in time straight in.
+    fn guarding_strike(&self, step: usize) -> Option<Move> {
+        let approach = self.throw_toward[step];
+        let strike = Strike {
+            contact: self.player.positions[step] - approach * self.touching_distance(),
+            approach,
+            line_up_distance: 0.0,
+        };
+        let route = self.route_to(&strike);
+        let can_make_it = route.straight_in
+            && self.is_safe(strike.contact)
+            && !self.is_taken(strike.contact, step)
+            && self.can_cover(&route, seconds_to_end_of(step));
+        can_make_it.then_some(Move::Strike {
+            head_for: route.head_for,
+            straight_in: true,
+        })
+    }
+
+    /// Where to stand guard over the powerup at `powerup`: `GUARD_DISTANCE` out from it toward the
+    /// yellow ball (halfway, if it's closer than twice that), so it's in its way. Clear of the walls.
+    ///
+    /// As the yellow ball goes round the powerup, the post goes round ahead of it, by as far as it
+    /// will go round in `GUARD_LEAD_SECONDS` (at most `MAX_GUARD_LEAD`): the guard eases toward its
+    /// post, and would trail behind otherwise. Only round: where the yellow ball will be further on
+    /// along its path could be past the powerup, and the post on the wrong side.
+    fn guard_post(&self, powerup: Vec2) -> Vec2 {
+        let from_powerup = self.player.position_now - powerup;
+        // Radians per second, counterclockwise.
+        let going_round = from_powerup.perp_dot(self.player.velocity_now)
+            / from_powerup.length_squared().max(1.0);
+        let lead = (going_round * GUARD_LEAD_SECONDS).clamp(-MAX_GUARD_LEAD, MAX_GUARD_LEAD);
+        let toward_player = Rot2::radians(lead) * from_powerup.normalize_or_zero();
+        let distance = (from_powerup.length() / 2.0).min(GUARD_DISTANCE);
+
+        let inside = self.arena.half_size - Vec2::splat(self.me.radius + WALL_CLEARANCE);
+        (powerup + toward_player * distance).clamp(-inside, inside)
+    }
+
     /// Every safe, free way to hit the yellow ball at the end of `step`, best first: head-on when
-    /// it's zooming (slanted to throw it toward its nearest danger, see `head_on_slants`), then
-    /// as straight toward its nearest danger as possible, and last, when it's zooming by soon
-    /// (`CHARGE_WITHIN_SECONDS`), a charge straight from where this ball is.
+    /// it's zooming (slanted to throw it the way it should go, see `head_on_slants` and
+    /// `throw_toward`), then throwing it as straight that way as possible, and last, when it's
+    /// zooming by soon (`CHARGE_WITHIN_SECONDS`), a charge straight from where this ball is.
     fn strikes_at(&self, step: usize) -> impl Iterator<Item = Strike> + '_ {
         let player_at = self.player.positions[step];
         let velocity = self.player.velocities[step];
-        let toward_danger = self.toward_danger[step];
+        let throw_toward = self.throw_toward[step];
         let touching_distance = self.touching_distance();
 
         let heading = velocity.normalize_or_zero();
         let zooming = velocity.length() >= ZOOMING_SPEED;
-        let heading_into_danger = heading.dot(toward_danger) >= INTO_DANGER;
-        let head_on = (zooming && !heading_into_danger)
-            .then(|| self.head_on_slants(velocity, toward_danger))
+        // Already going that way: a hit from behind drives it on.
+        let heading_that_way = heading.dot(throw_toward) >= INTO_DANGER;
+        let head_on = (zooming && !heading_that_way)
+            .then(|| self.head_on_slants(velocity, throw_toward))
             .into_iter()
             .flatten()
             .map(move |slant| (slant * -heading, RUN_UP_DISTANCE));
-        let toward_the_danger = APPROACH_TURNS.into_iter().map(move |turn| {
-            let approach = Rot2::radians(turn) * toward_danger;
+        let that_way = APPROACH_TURNS.into_iter().map(move |turn| {
+            let approach = Rot2::radians(turn) * throw_toward;
             (approach, adversary::LINE_UP_DISTANCE)
         });
         // Coming straight from here, it's always behind the contact spot: no lining up.
@@ -485,7 +582,7 @@ impl Planner<'_> {
 
         head_on
             .into_iter()
-            .chain(toward_the_danger)
+            .chain(that_way)
             .chain(charge)
             .map(move |(approach, line_up_distance)| Strike {
                 contact: player_at - approach * touching_distance,
@@ -503,27 +600,28 @@ impl Planner<'_> {
     }
 
     /// The ways to slant a head-on hit on the yellow ball going at `velocity` (see
-    /// `HEAD_ON_SLANTS`), best first: the ones that throw it hardest toward its nearest danger
-    /// (`toward_danger`), down to straight on. Slants that would throw it away from it don't count.
+    /// `HEAD_ON_SLANTS`), best first: the ones that throw it hardest toward `throw_toward` (its
+    /// nearest danger, or away from a guarded powerup), down to straight on. Slants that would throw
+    /// it the other way don't count.
     ///
     /// A hit pushes the yellow ball along the line through both centers (the push: see
     /// `Strike::approach`), the harder the faster the two close in along it. Straight on, that's
     /// straight back the way it came. A slanted hit closes in a little slower, but throws it
     /// sideways: when its nearest danger is to the side, that's what hurts.
-    fn head_on_slants(&self, velocity: Vec2, toward_danger: Vec2) -> impl Iterator<Item = Rot2> {
+    fn head_on_slants(&self, velocity: Vec2, throw_toward: Vec2) -> impl Iterator<Item = Rot2> {
         let straight_back = -velocity.normalize_or_zero();
         // This ball comes in about as fast as it goes now.
         let my_speed = self.me.velocity.length();
-        let toward_danger_by = |slant: Rot2| {
+        let thrown_that_way_by = |slant: Rot2| {
             let push = slant * straight_back;
             let closing_speed = my_speed - velocity.dot(push);
-            closing_speed * push.dot(toward_danger)
+            closing_speed * push.dot(throw_toward)
         };
 
-        let straight_on = toward_danger_by(Rot2::IDENTITY);
+        let straight_on = thrown_that_way_by(Rot2::IDENTITY);
         let mut slants = HEAD_ON_SLANTS.map(|radians| {
             let slant = Rot2::radians(radians);
-            (toward_danger_by(slant), slant)
+            (thrown_that_way_by(slant), slant)
         });
         slants.sort_by(|(a, _), (b, _)| b.total_cmp(a));
         slants
@@ -587,7 +685,7 @@ impl Planner<'_> {
         // turned by the slant), and how far beside its path that is. That's on the side opposite
         // the way the hit throws the yellow ball.
         let lined_up = self
-            .head_on_slants(velocity, self.toward_danger[step_then])
+            .head_on_slants(velocity, self.throw_toward[step_then])
             .map(|slant| player_then + slant * heading * touching_distance)
             .filter(|&contact| self.is_safe(contact) && !self.is_taken(contact, step_then))
             .map(|contact| (contact - player_then).dot(across))
@@ -786,6 +884,7 @@ pub fn plan_moves(
     spikes: Query<(&Transform, Option<&GravityWell>), With<Spikes>>,
     enemies: Query<Enemy, With<Adversary>>,
     mut thinking_caps: Query<&mut ThinkingCap>,
+    powerups: Query<&Powerup>,
     mut commands: Commands,
 ) {
     // No player, nothing to plan: `chase_player` keeps everyone where they are.
@@ -866,23 +965,36 @@ pub fn plan_moves(
             Mindset::Countering => &by_its_curve,
             _ => &by_habits,
         };
+        // On guard duty (see `guards.rs`), a hit should throw the yellow ball away from the
+        // powerup; otherwise toward its nearest danger.
+        let guarding = thinking_caps
+            .get(entity)
+            .ok()
+            .and_then(|thinking_cap| powerups.get(thinking_cap.guards?).ok())
+            .map(|powerup| powerup.resting_place);
+        let throw_toward = match guarding {
+            Some(powerup) => away_from(powerup, &reading.forecast.positions),
+            None => reading.toward_danger,
+        };
         let plan = Planner {
             me,
             player_radius: yellow.radius,
             player: &reading.forecast,
-            toward_danger: &reading.toward_danger,
+            throw_toward: &throw_toward,
             no_go_zones,
             arena: &arena,
             others: &forecasts,
             route_sections: &reading.route_sections,
             claimed_ambushes: &claimed_ambushes,
             dodge_side: habits.dodge_side,
+            guarding,
         }
         .plan();
 
         // What it's up to, for the ones planning after it.
         let path = match plan {
-            Some(Move::Ambush { spot }) => {
+            // A guard's post is taken too: no one else lies in wait right there.
+            Some(Move::Ambush { spot } | Move::Guard { post: spot }) => {
                 claimed_ambushes.push(spot);
                 predict_settling_at(me, spot)
             }
@@ -908,7 +1020,7 @@ pub fn plan_moves(
 
         if let Ok(mut thinking_cap) = thinking_caps.get_mut(entity) {
             thinking_cap.target = plan.map(Move::target);
-            thinking_cap.waits = matches!(plan, Some(Move::Ambush { .. }));
+            thinking_cap.waits = plan.is_some_and(Move::waits);
         }
     }
 }
@@ -945,7 +1057,7 @@ mod tests {
     }
 
     /// What else a red ball keeps in mind besides the yellow ball: other enemies, the player's
-    /// habits, and other thinking caps' ambushes.
+    /// habits, other thinking caps' ambushes, and the powerup it guards, if any.
     #[derive(Default)]
     struct Surroundings<'a> {
         others: &'a [Forecast],
@@ -953,6 +1065,7 @@ mod tests {
         route_sections: &'a [RouteSection],
         claimed_ambushes: &'a [Vec2],
         dodge_side: f32,
+        guarding: Option<Vec2>,
     }
 
     /// The plan of a red ball standing at `me`, with the yellow ball as given, steering
@@ -965,20 +1078,24 @@ mod tests {
     fn plan_for(me: Mover, yellow: Mover, steering: Vec2, around: Surroundings) -> Option<Move> {
         let steering_at = steering_by_habit(steering, |_| around.usual_velocity);
         let player = predict_player(yellow, steering_at, &ARENA);
-        let toward_danger = player
-            .positions
-            .map(|position| toward_nearest_danger(position, &ARENA, &[]));
+        let throw_toward = match around.guarding {
+            Some(powerup) => away_from(powerup, &player.positions),
+            None => player
+                .positions
+                .map(|position| toward_nearest_danger(position, &ARENA, &[])),
+        };
         Planner {
             me,
             player_radius: PLAYER_RADIUS,
             player: &player,
-            toward_danger: &toward_danger,
+            throw_toward: &throw_toward,
             no_go_zones: Vec::new(),
             arena: &ARENA,
             others: around.others,
             route_sections: around.route_sections,
             claimed_ambushes: around.claimed_ambushes,
             dodge_side: around.dodge_side,
+            guarding: around.guarding,
         }
         .plan()
     }
@@ -1104,13 +1221,14 @@ mod tests {
             },
             player_radius: PLAYER_RADIUS,
             player: &player,
-            toward_danger: &[Vec2::ZERO; STEPS],
+            throw_toward: &[Vec2::ZERO; STEPS],
             no_go_zones: Vec::new(),
             arena: &ARENA,
             others: &[],
             route_sections: &[],
             claimed_ambushes: &[],
             dodge_side: 0.0,
+            guarding: None,
         };
         let zooming_right = Vec2::new(1500.0, 0.0);
         let pushes = |toward_danger: Vec2| -> Vec<Vec2> {
@@ -1291,6 +1409,96 @@ mod tests {
         };
         let plan = plan_with(Vec2::new(-700.0, -400.0), yellow, Vec2::ZERO, around);
         assert!(matches!(plan, Some(Move::Pursue { .. })), "{plan:?}");
+    }
+
+    #[test]
+    fn a_guard_stands_in_the_yellow_balls_way_to_its_powerup() {
+        // The yellow ball sits far to the left of the powerup; the guard is off to the right.
+        let yellow = yellow_ball(Vec2::new(-600.0, 0.0), Vec2::ZERO);
+        let around = Surroundings {
+            guarding: Some(Vec2::ZERO),
+            ..default()
+        };
+        let plan = plan_with(Vec2::new(200.0, 100.0), yellow, Vec2::ZERO, around);
+        // Not off to strike it (any other thinking cap would): between it and the powerup.
+        assert_eq!(
+            plan,
+            Some(Move::Guard {
+                post: Vec2::new(-GUARD_DISTANCE, 0.0)
+            })
+        );
+    }
+
+    #[test]
+    fn a_guards_post_leads_the_yellow_ball_round_the_powerup_but_never_past_it() {
+        let post_with_yellow_ball = |yellow: Mover| {
+            let player = predict_player(yellow, |_, _| Vec2::ZERO, &ARENA);
+            let throw_toward = away_from(Vec2::ZERO, &player.positions);
+            Planner {
+                me: red_ball_at(Vec2::new(300.0, 300.0)),
+                player_radius: PLAYER_RADIUS,
+                player: &player,
+                throw_toward: &throw_toward,
+                no_go_zones: Vec::new(),
+                arena: &ARENA,
+                others: &[],
+                route_sections: &[],
+                claimed_ambushes: &[],
+                dodge_side: 0.0,
+                guarding: Some(Vec2::ZERO),
+            }
+            .guard_post(Vec2::ZERO)
+        };
+
+        // Left of the powerup, going up round it: the post is round ahead of it, up the left side.
+        let post =
+            post_with_yellow_ball(yellow_ball(Vec2::new(-300.0, 0.0), Vec2::new(0.0, 600.0)));
+        assert!(post.x < 0.0 && post.y > 50.0, "post {post}");
+        assert!((post.length() - GUARD_DISTANCE).abs() < 0.1, "post {post}");
+        // Racing straight at the powerup: it stays on the yellow ball's side, though the yellow ball
+        // will soon be past it.
+        let post =
+            post_with_yellow_ball(yellow_ball(Vec2::new(-300.0, 0.0), Vec2::new(1500.0, 0.0)));
+        assert!(
+            post.distance(Vec2::new(-GUARD_DISTANCE, 0.0)) < 0.1,
+            "post {post}"
+        );
+    }
+
+    #[test]
+    fn a_guard_lets_a_yellow_ball_race_by_clear_of_its_powerup() {
+        // Zooming right 300 px below the powerup, past the guard: no charge at it, no chase.
+        let yellow = yellow_ball(Vec2::new(-600.0, -300.0), Vec2::new(1200.0, 0.0));
+        let around = Surroundings {
+            guarding: Some(Vec2::ZERO),
+            ..default()
+        };
+        let plan = plan_with(Vec2::new(0.0, -120.0), yellow, Vec2::X, around);
+        assert!(matches!(plan, Some(Move::Guard { .. })), "{plan:?}");
+    }
+
+    #[test]
+    fn a_guard_strikes_the_yellow_ball_away_from_its_powerup() {
+        // The yellow ball is 200 px below the powerup. Its nearest danger is the top wall, beyond the
+        // powerup: any other thinking cap would hit it up, onto the powerup.
+        let yellow = yellow_ball(Vec2::new(0.0, 100.0), Vec2::ZERO);
+        let around = Surroundings {
+            guarding: Some(Vec2::new(0.0, 300.0)),
+            ..default()
+        };
+        let plan = plan_with(Vec2::new(0.0, 250.0), yellow, Vec2::ZERO, around);
+        // The guard comes straight down at it from the powerup's side, to knock it down, away.
+        let Some(Move::Strike {
+            head_for,
+            straight_in: true,
+        }) = plan
+        else {
+            panic!("{plan:?}");
+        };
+        assert!(
+            head_for.distance(Vec2::new(0.0, 100.0 + 30.0)) < 1.0,
+            "heads for {head_for}"
+        );
     }
 
     #[test]

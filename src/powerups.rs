@@ -20,8 +20,8 @@ use crate::physics::{Body, PhysicsStep};
 use crate::player::Player;
 use crate::random::standard_normal;
 
-/// The kinds of powerup, from weakest to strongest.
-#[derive(Clone, Copy, Debug)]
+/// The kinds of powerup, from weakest to strongest (so a stronger one compares greater).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PowerupKind {
     /// Dropped by red balls.
     Heavier,
@@ -129,12 +129,13 @@ impl Plugin for PowerupsPlugin {
     }
 }
 
-/// A floating powerup, waiting for the yellow ball to pick it up.
+/// A floating powerup, waiting for the yellow ball to pick it up. Thinking caps guard it (see
+/// `guards.rs`).
 #[derive(Component)]
-struct Powerup {
-    kind: PowerupKind,
+pub struct Powerup {
+    pub kind: PowerupKind,
     /// Where it floats, not counting the bobbing.
-    resting_place: Vec2,
+    pub resting_place: Vec2,
     /// Pixels per second. Eases toward `wander_velocity`.
     velocity: Vec2,
     /// The velocity it's currently heading for: a random pick, renewed by `next_wander`.
@@ -309,5 +310,20 @@ fn draw_powerup_rings(
 fn clear_powerups(powerups: Query<Entity, With<Powerup>>, mut commands: Commands) {
     for powerup in &powerups {
         commands.entity(powerup).despawn();
+    }
+}
+
+#[cfg(test)]
+impl Powerup {
+    /// A powerup of this kind floating at `position`, for tests elsewhere.
+    pub fn floating_at(position: Vec2, kind: PowerupKind) -> Self {
+        Powerup {
+            kind,
+            resting_place: position,
+            velocity: Vec2::ZERO,
+            wander_velocity: Vec2::ZERO,
+            next_wander: Timer::from_seconds(WANDER_INTERVAL, TimerMode::Repeating),
+            dropped_at_seconds: 0.0,
+        }
     }
 }

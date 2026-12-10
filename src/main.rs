@@ -23,6 +23,7 @@
 //! - `thinking_caps` – some enemies wear one: brighter, one hit tougher, and they plan ahead
 //! - `tactics`   – how the ones in thinking caps plan: cut the yellow ball off, together
 //! - `mindsets`  – now and then a thinking cap counters the yellow ball's curve, or bluffs
+//! - `guards`    – a thinking cap guards each powerup lying on the field
 //! - `player_habits` – what the enemies remember of how the player moves: routes, dodges
 //! - `punch`     – a thinking cap's burst of thrust on its final run at the yellow ball
 
@@ -31,6 +32,7 @@ mod arena;
 mod explosions;
 mod face;
 mod game;
+mod guards;
 mod heavy_balls;
 mod levels;
 mod meteor_trail;
@@ -83,6 +85,7 @@ fn main() {
             player_habits::PlayerHabitsPlugin,
             punch::PunchPlugin,
             mindsets::MindsetsPlugin,
+            guards::GuardsPlugin,
         ))
         .run();
 }

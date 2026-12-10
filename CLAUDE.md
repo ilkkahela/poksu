@@ -24,6 +24,8 @@ one comes out to meet it), charge it when it zooms by close, punch (a short burs
 final run, and remember how the player moves: they lie in wait on its usual routes and aim for the side it usually
 dodges to. Every 10 s each rolls a mindset: 85% planning as above, 10% countering (it extrapolates the curve yellow
 is making and meets it on that), 5% bluffing (random fake darts near yellow, no strikes).
+While a powerup lies on the field, the nearest free thinking cap guards it: it stands between yellow and the powerup,
+meets a yellow that charges at it, and when yellow comes close to the powerup, strikes it away from it.
 
 ## Priorities
 
@@ -72,25 +74,26 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
 | `src/player.rs` | Yellow ball: tuning, spawning, keyboard/gamepad input → `Steering` |
 | `src/adversary.rs` | `Adversary` (any enemy) + shared AI → `Steering`; red balls (`RedBall`): tuning, `red_ball(position)` + `red_ball_look(..)` bundles, popping apart on red-red hits |
 | `src/heavy_balls.rs` | Green and turquoise balls (`HeavyBall`, an `Adversary`): per-kind tuning tables (`GREEN`, `TURQUOISE`), spawning, flinging red balls that hit them, heavy-heavy pops, normally distributed jitter |
-| `src/game.rs` | `GameState` (GetReady / Playing / Won / Lost), `Lives`, recovery blink, level intro and end messages, Escape to quit |
+| `src/game.rs` | `GameState` (GetReady / Playing / Won / Lost), `Lives`, recovery (yellow blinks), level intro and end messages, Escape to quit |
 | `src/levels.rs` | `LEVELS` table (`LevelSetup` per level: start positions of every ball, reinforcement rules, spikes, wells, intro text), `Level` and `PlayerLives` resources, level/lives HUD |
 | `src/face.rs` | Faces for balls: `Eyes::Googly` (player) and `Eyes::Beady` (adversary), built by an observer |
 | `src/smash.rs` | Yellow's hard hits: smashing red (energy threshold, knockback, raised speed limit for the flight, `Dazed`, dizzy stars), jolting heavy balls and stunning them on far harder hits. Sets the gizmo line width |
 | `src/explosions.rs` | Particle explosion when a ball loses a life (`LifeLost`). Purely cosmetic |
-| `src/powerups.rs` | `DropsPowerup` on enemies; floating powerups; yellow picks them up and gets heavier and bigger |
+| `src/powerups.rs` | `DropsPowerup` on enemies; floating powerups (`Powerup`: `kind`, `resting_place` public, for guards); yellow picks them up and gets heavier and bigger |
 | `src/meteor_trail.rs` | `MeteorTrail`: fiery ember tail behind yellow while it's fast enough for a kicked hit. Purely cosmetic |
 | `src/reinforcements.rs` | When only heavy balls are left, red balls materialize (grow in under a closing ring); timed waves, green waves |
 | `src/spikes.rs` | `Spikes`: fixed spinning spiky stars (custom star mesh); touching one shreds an enemy (`Shredded`, all lives lost) and throws yellow back for one life. The magenta one is also a `GravityWell` |
 | `src/random.rs` | `standard_normal()` (Box-Muller over `fastrand`), for normally distributed randomness. Unit test |
 | `src/thinking_caps.rs` | `ThinkingCap` (an enemy that plans, with one extra hit): handing them out per level, the cap look (observers), brighter color |
-| `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on (slanted toward yellow's danger), meeting a yellow that charges at it, charge a zooming yellow, ambushes on yellow's routes, coordinate, when to punch), `settle_at`. Unit tests |
+| `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on (slanted toward yellow's danger), meeting a yellow that charges at it, charge a zooming yellow, ambushes on yellow's routes, guarding a powerup, coordinate, when to punch), `settle_at`. Unit tests |
+| `src/guards.rs` | `post_guards`: which thinking cap guards which powerup (`ThinkingCap.guards`). How a guard plays is in `tactics.rs`. Unit tests |
 | `src/mindsets.rs` | `Mindset` (`Planning` / `Countering` / `Bluffing`) and `Mind` (in `ThinkingCap`): rolled every 10 s (`change_minds`); bluffers' random darts (`dart_about`). Unit tests |
 | `src/player_habits.rs` | `PlayerHabits`: what the enemies remember of how yellow moves (routes on a coarse grid, which way it dodges, how fast it's turning now). Unit tests |
 | `src/punch.rs` | `Punch`: a thinking cap's burst of double thrust, then a cooldown (`drive_punches`). Unit test |
 
 ### Frame order (all in `Update`)
 
-1. `fit_arena_to_window`, `steer_player`, `change_minds` → `dart_about` → `plan_moves` → `drive_punches` → `chase_player`, `pull_balls_into_gravity_wells`: run `.before(PhysicsStep)`
+1. `fit_arena_to_window`, `steer_player`, `change_minds` → `dart_about` → `plan_moves` (and `post_guards` → `plan_moves`) → `drive_punches` → `chase_player`, `pull_balls_into_gravity_wells`: run `.before(PhysicsStep)`
 2. `PhysicsStep` (chained): `apply_thrust` → `accelerate` → `apply_drag` → `limit_speed` → `move_bodies`
    → `collide_bodies` → `collide_with_walls`
 3. `.after(PhysicsStep)`: `place_face`, `wobble_pupils`, `pop_apart_when_red_balls_collide`, `fling_red_balls_off_heavy_ones` → `jitter_balls_bouncing_off_heavy_ones` → `pop_apart_when_heavy_balls_collide`,
@@ -284,8 +287,11 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   its color goes back to regular, not darker). Spikes take everything, cap or not.
   At zero they despawn. Otherwise an adversary's color is mixed `DAMAGE_DARKENING` (30%) of the way toward
   black (the yellow ball always stays yellow, at the user's request; its lives show in the HUD): clearly darker, still recognizably red (each ball has its own material for this). Don't use
-  `Luminance::darker` here: it subtracts a fixed amount of lightness and turns red nearly black and it gets `Recovering`: blinks for `RECOVERY_TIME` (0.7 s) and can't lose
-  another life meanwhile.
+  `Luminance::darker` here: it subtracts a fixed amount of lightness and turns red nearly black.
+  Every survivor gets `Recovering` (`Recovering::after_hit`) and can't lose another life meanwhile (spikes
+  aside): yellow for `PLAYER_RECOVERY_TIME` (1.6 s; walls and both spikes alike), blinking; an enemy for
+  `ADVERSARY_RECOVERY_TIME` (0.4 s), without blinking (the user asked for both; it was 0.7 s, then 1.05 s,
+  for every ball, all blinking). `recover_from_hits` ticks the timer and does yellow's blink.
 - Every lost life also sends `LifeLost { position, radius, color, knocked_out, drops_powerup }`
   (for the explosions and powerup drops).
 - `end_round_when_a_side_is_gone`: no `Player` → `Lost`; no `Adversary` left (all red and heavy balls gone) → `Won`.
@@ -452,7 +458,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   timer at ~39 s brought nothing (2 green reinforcements around); after both were knocked out, the
   next green came at 48.2. With the heavy balls killable, the waves stopped once they were gone.
 
-## Thinking caps (`src/thinking_caps.rs`, `src/tactics.rs`, `src/mindsets.rs`)
+## Thinking caps (`src/thinking_caps.rs`, `src/tactics.rs`, `src/mindsets.rs`, `src/guards.rs`)
 
 - Asked for by the user: a brighter "thinking cap" variant of red, green and turquoise balls with 3 HP that
   turns into a regular ball when damaged, and plans instead of following yellow blindly: predicts yellow's
@@ -461,7 +467,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   punch when closing in, seek positions for head-on hits with a run-up to knock yellow off its course, and
   remember how the player moves to counter it. Then: more aggressive ("they just avert when player comes zooming
   past, make them charge"), and the bluffing and countering mindsets (below).
-- `ThinkingCap { target: Option<Vec2>, waits: bool, mind: Mind }` on an enemy (`waits`: lie in wait at `target`). Who gets one: `hand_out_thinking_caps` (`OnEnter(Playing)`,
+- `ThinkingCap { target: Option<Vec2>, waits: bool, mind: Mind, guards: Option<Entity> }` on an enemy (`waits`: lie in wait at `target`; `guards`: the powerup it guards). Who gets one: `hand_out_thinking_caps` (`OnEnter(Playing)`,
   after both spawners) gives the level's own enemies round(`thinking_cap_share` × count), picked with
   `fastrand::choose_multiple`; each reinforcement rolls `gets_thinking_cap` as it lands (see Reinforcements).
   Level 5: 1 of 7 (a red 4 times in 7); levels 9 and 10: 5 of 8. Most reinforcements are red, so most caps are too.
@@ -590,6 +596,37 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   (0.3), back to normal (writes only on change), and removes `Punch` after `PUNCH_COOLDOWN_SECONDS` (1.5) more.
   Raising the thruster raises the ball's top speed, so it isn't reeling: its hit still gets the kick, and a
   punching red can still be smashed.
+- **Guards** (`guards.rs`, planning in `tactics.rs`; asked for by the user: "thinking caps guard power-ups, so that
+  they try to block the player's advances when there is a power up on the map"):
+  - Who: `post_guards` (`.before(plan_moves)`) gives each `Powerup` one guard, `ThinkingCap.guards`: the nearest free
+    thinking cap, strongest powerup first (`PowerupKind` derives `Ord`, weakest to strongest). Powerups within
+    `SHARED_GUARD_DISTANCE` (60 px) of a guarded one share its guard (they stack in the middle). A guard stays on duty
+    until its powerup is gone, or it's `Dazed` (smashed guards fly off; the next nearest takes over) or `Bluffing`.
+    Losing the cap ends the duty too (the field goes with the component). The other thinking caps hunt as usual.
+  - How (`Planner::guard`, after meeting a charge, which still comes first): if yellow's forecast comes within
+    `GUARD_ZONE` (250 px) of the powerup at some step, the earliest `guarding_strike` it can make: contact on the
+    powerup's side of yellow, push straight away from the powerup, **straight in only** (it never lines up or goes
+    round yellow, which would leave the powerup open; the general `strikes_at` did that in a first version, and
+    guards wandered off to line-up spots 400 px away). Otherwise `Move::Guard { post }` (waits, like an ambush; the
+    post is claimed like one): `GUARD_DISTANCE` (120 px) from the powerup toward yellow (half the distance if
+    yellow is closer than 240), clamped `WALL_CLEARANCE` from the walls. The post leads yellow's way *round* the
+    powerup by `GUARD_LEAD_SECONDS` (2 / `SETTLE_FREQUENCY`, how far a settling ball trails a moving spot), at most
+    `MAX_GUARD_LEAD` (0.8 rad). Not yellow's forecast position: a first version used that, and when yellow rushed at
+    the powerup its position 0.33 s ahead was already past it, so the post flipped to the far side at the worst
+    moment. An unsafe post (near spikes or a well; e.g. the lower half round the middle on level 7) → it plans as usual.
+  - `Planner.throw_toward` (was `toward_danger`): which way a hit should throw yellow, per step: toward its nearest
+    danger, or for a guard `away_from(powerup)`. So a guard meeting a charge slants away from the powerup (in
+    practice straight on: yellow coming at the powerup, straight back is already away).
+  - Measured (level 2, enemies unkillable and kept in caps and `Planning`, yellow 999 lives; a bot yellow goes
+    straight for a `Heavier` powerup dropped in the middle, reset to fresh at a corner (±600, ±300) after each
+    pickup; 1 s before the next drop; time to pickup; fastest possible ~0.85 s). Rushing at once, 4 enemies, 60 s:
+    guards 1.49 / 1.63 s vs all hunting 1.79 / 1.65. Waiting 2 s after the drop (so the guard can take its post),
+    timed from the rush, 90 s: 4 enemies: guards 1.57 / 1.67 (no pickup under 1.0 s) vs 1.53 / 1.78 (some at
+    0.8); 1 enemy: guard 1.11 / 1.03 vs hunter 1.31 / 1.39 (but the hunter cost yellow 15 wall hits vs 8–13).
+    Guard hits land from between (side ≈ 1), punching, at 800–1900 px/s impact, and mostly knock yellow back
+    (−100 to −500 px/s toward the powerup), but the guard is smashed and flies off: a red ball (2.7× lighter) can
+    block once, not hold. Post 220 px / zone 350 was tried: no better (1.11 / 1.06; 1.46 / 1.66). So guards make
+    every rush contested rather than powerups much harder to get; heavy guards would block far better.
 - Measured (first version: no punch, head-on or habits) with a scripted yellow (level 2, 4 reds, 15 s, 3 runs each; "caps" = every red in a thinking cap,
   re-capped when knocked off, enemies unkillable, yellow 999 lives). Yellow patrolling a loop: regular reds never
   caught it (0 hard contacts), bumping each other 10–13 times; thinking caps reached it 10–12 times and bumped

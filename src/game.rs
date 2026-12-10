@@ -34,8 +34,10 @@ use crate::thinking_caps::ThinkingCap;
 /// and balls spawned then would be squeezed against walls that are about to move.
 const GET_READY_TIME: Duration = Duration::from_secs(1);
 
-/// After a hit, a ball can't lose another life for this long.
-const RECOVERY_TIME: Duration = Duration::from_millis(1050);
+/// After losing a life (to a wall or either spikes), the yellow ball can't lose another for this long.
+const PLAYER_RECOVERY_TIME: Duration = Duration::from_millis(1600);
+/// Enemies recover much quicker than yellow, and without blinking (the user asked for both).
+const ADVERSARY_RECOVERY_TIME: Duration = Duration::from_millis(400);
 const BLINKS_PER_SECOND: f32 = 8.0;
 /// Each time an adversary loses a life, its color moves this fraction of the way toward black.
 /// 0.3 keeps a red ball clearly red, just darker.
@@ -71,7 +73,7 @@ impl Plugin for GamePlugin {
                     .after(PhysicsStep)
                     .run_if(in_state(GameState::Playing)),
             )
-            .add_systems(Update, (blink_while_recovering, quit_on_escape))
+            .add_systems(Update, (recover_from_hits, quit_on_escape))
             .add_systems(OnEnter(GameState::GetReady), start_get_ready_timer)
             .add_systems(
                 Update,
@@ -136,9 +138,27 @@ struct KnockoutCount(u32);
 #[derive(Resource)]
 struct GetReadyTimer(Timer);
 
-/// A ball that was just hit: it blinks, and can't lose another life until the timer runs out.
+/// A ball that was just hit: it can't lose another life until the timer runs out. The yellow
+/// ball blinks meanwhile; enemies don't.
 #[derive(Component)]
-struct Recovering(Timer);
+struct Recovering {
+    timer: Timer,
+    blinks: bool,
+}
+
+impl Recovering {
+    fn after_hit(is_adversary: bool) -> Self {
+        let (recovery_time, blinks) = if is_adversary {
+            (ADVERSARY_RECOVERY_TIME, false)
+        } else {
+            (PLAYER_RECOVERY_TIME, true)
+        };
+        Self {
+            timer: Timer::new(recovery_time, TimerMode::Once),
+            blinks,
+        }
+    }
+}
 
 /// What losing a life needs to know about a ball: its lives, where and how big it is (for the
 /// explosion), its material (to darken an adversary), what powerup it may drop, whether it's an
@@ -227,7 +247,7 @@ fn lose_lives(
         }
 
         // Survived: an adversary looks a bit battered. The yellow ball always stays yellow (the
-        // user asked for it): its lives are in the HUD. Both blink for a moment.
+        // user asked for it): its lives are in the HUD, and it blinks while it recovers.
         if wears_thinking_cap {
             // Not battered yet: it's a regular ball now, in its regular color (see `thinking_caps.rs`).
             commands.entity(ball).remove::<ThinkingCap>();
@@ -236,7 +256,7 @@ fn lose_lives(
         }
         commands
             .entity(ball)
-            .insert(Recovering(Timer::new(RECOVERY_TIME, TimerMode::Once)));
+            .insert(Recovering::after_hit(is_adversary));
     }
 }
 
@@ -252,22 +272,28 @@ fn end_round_when_a_side_is_gone(
     }
 }
 
-fn blink_while_recovering(
+fn recover_from_hits(
     time: Res<Time>,
     mut balls: Query<(Entity, &mut Recovering, &mut Visibility)>,
     mut commands: Commands,
 ) {
     for (entity, mut recovering, mut visibility) in &mut balls {
-        recovering.0.tick(time.delta());
+        recovering.timer.tick(time.delta());
 
-        if recovering.0.is_finished() {
-            *visibility = Visibility::Inherited;
+        if recovering.timer.is_finished() {
+            if recovering.blinks {
+                *visibility = Visibility::Inherited;
+            }
             commands.entity(entity).remove::<Recovering>();
             continue;
         }
 
+        if !recovering.blinks {
+            continue;
+        }
+
         // Alternate between shown and hidden, BLINKS_PER_SECOND times a second.
-        let blink_phase = (recovering.0.elapsed_secs() * BLINKS_PER_SECOND * 2.0) as u32;
+        let blink_phase = (recovering.timer.elapsed_secs() * BLINKS_PER_SECOND * 2.0) as u32;
         *visibility = if blink_phase.is_multiple_of(2) {
             Visibility::Inherited
         } else {

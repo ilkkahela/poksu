@@ -6,6 +6,7 @@
 //!   routes, and works together with the others (see `tactics.rs`). Now and then it's in another
 //!   mood for a while: it counters the curve the yellow ball is making, or bluffs (see
 //!   `mindsets.rs`);
+//! - guards a powerup lying on the field: it stands in the yellow ball's way to it (see `guards.rs`);
 //! - takes one more wall hit: the first one knocks the cap off (see `game::lose_lives`), and from
 //!   then on it's a regular ball of its kind, with both its lives. Three hits instead of two.
 //!
@@ -83,6 +84,8 @@ pub struct ThinkingCap {
     /// What it has in mind for now: made up at random when the cap goes on, and again every so
     /// often (see `mindsets.rs`).
     pub mind: Mind,
+    /// The powerup it guards, if it's on guard duty (see `guards.rs`).
+    pub guards: Option<Entity>,
 }
 
 /// The cap on a ball's head. It remembers the ball's color from before the cap brightened it.
