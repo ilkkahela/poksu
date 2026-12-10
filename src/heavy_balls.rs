@@ -47,16 +47,16 @@ struct HeavyBallKind {
     stun_energy: f32,
 }
 
-// Compared to the player (radius 18, mass 3.564, top speed 1512): much bigger, 5.2× as heavy, and
-// much slower (top speed 1122 / 2.5 = 449 pixels per second; 20% quicker than the 935 / 2.5 it had).
-// Shoving match: a green ball pushes with mass × acceleration = 18.48 × 1122 ≈ 20730, a fresh
-// player with only 3.564 × 3291.75 ≈ 11730, so the green ball wins until the player has about 1.8
-// times its starting mass (a huge powerup and a small one, ×1.75 × 1.15: 23610; a huge one alone,
-// ×1.75: 20530, falls just short).
+// Compared to the player (radius 18, mass 3.2076, top speed 1663): much bigger, 5.8× as heavy, and
+// much slower (top speed 1234 / 2.5 = 494 pixels per second; the acceleration was 935, then 1122,
+// each raised at the user's request). Shoving match: a green ball pushes with mass × acceleration
+// = 18.48 × 1234.2 ≈ 22810, a fresh player with only 3.2076 × 3620.9 ≈ 11610, so the green ball
+// wins until the player has about twice its starting mass (a huge powerup and a big one,
+// ×1.5625 × 1.28125: 23250; a huge one and two small ones, ×1.5625 × 1.1125²: 22460, falls just short).
 const GREEN: HeavyBallKind = HeavyBallKind {
     radius: 30.0,
     mass: 18.48,
-    acceleration: 1122.0,
+    acceleration: 1234.2,
     // Soft and heavy: it thuds rather than bounces.
     bounciness: 0.5,
     lives: 2,
@@ -66,22 +66,22 @@ const GREEN: HeavyBallKind = HeavyBallKind {
         kind: PowerupKind::MuchHeavier,
     },
     knockback_scale: 1.0,
-    // A yellow ball at the threshold mass has to hit it at 1200 px/s to stun it; a fresh one, 10%
-    // heavier, at about 1145: a fast charge (top speed is 1512). A red ball is smashed with about
-    // a ninth of the energy.
+    // A yellow ball at the threshold mass has to hit it at 1200 px/s to stun it; a fresh one, a
+    // hair lighter, at about 1206: a fast charge (top speed is 1663). A red ball is smashed with
+    // about a ninth of the energy.
     stun_energy: hit_energy(THRESHOLD_MASS, 1200.0),
 };
 
-// Even bigger, heavier and slower than a green ball: 11.7× the player's mass (35% more than the
-// 30.8 it had, for more punch), top speed 660 / 2.5 = 264 pixels per second. Shoving force
-// 41.58 × 660 ≈ 27440: the player needs about 2.3 times its starting mass to out-push it (a huge
-// powerup and a big one, ×1.75 × 1.375: 28230; a huge and two small ones, ×1.75 × 1.15²: 27150,
-// falls just short).
+// Even bigger, heavier and slower than a green ball: 13× the player's mass (35% more than the
+// 30.8 it had, for more punch), top speed 726 / 2.5 = 290 pixels per second (10% more than the
+// 660 / 2.5 it had). Shoving force 41.58 × 726 ≈ 30190: the player needs about 2.6 times its
+// starting mass to out-push it (two huge powerups and a small one, ×1.5625² × 1.1125: 31550; a
+// huge one and two big ones, ×1.5625 × 1.28125²: 29790, falls just short).
 // It's the reward, too: it always drops a huge powerup.
 const TURQUOISE: HeavyBallKind = HeavyBallKind {
     radius: 40.0,
     mass: 41.58,
-    acceleration: 660.0,
+    acceleration: 726.0,
     bounciness: 0.4,
     lives: 2,
     color: Color::srgb(0.2, 0.8, 0.78),
@@ -91,7 +91,7 @@ const TURQUOISE: HeavyBallKind = HeavyBallKind {
     },
     // Moved less than a green ball, in proportion to its mass: 18.48 / 41.58.
     knockback_scale: 0.44,
-    // A yellow ball at the threshold mass has to hit it at 1450 px/s; a fresh one at about 1380: a
+    // A yellow ball at the threshold mass has to hit it at 1450 px/s; a fresh one at about 1457: a
     // full-speed charge, or a fast head-on one. A powered-up yellow ball needs less speed still.
     stun_energy: hit_energy(THRESHOLD_MASS, 1450.0),
 };

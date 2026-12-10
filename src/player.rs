@@ -11,20 +11,19 @@ use crate::physics::{Body, PhysicsStep, Steering, Thruster};
 
 // Tuning knobs. The physics has no top speed: a ball settles where acceleration and drag balance
 // out, at ACCELERATION / DRAG pixels per second. So the player's drag is set from the top speed.
-// Compared to a red ball (mass 1.315, top speed 1056), the player is about 2.7× as heavy and 43% faster.
+// Compared to a red ball (mass 1.315, top speed 1162), the player is about 2.4× as heavy and 43% faster.
 const RADIUS: f32 = 18.0;
-/// The player's mass at the start of each level: 10% more than the 3.24 it had (asked for by the
-/// user, along with 10% more thrust): the same speed carries 10% more punch. Powerups raise it
-/// (see `powerups.rs`).
-pub const MASS: f32 = 3.564;
-/// 10% more than the 2992.5 it had (asked for by the user, with the mass), which was 5% less than
-/// 3150. Also marks the gravity well's danger zone (see `spikes.rs`).
-pub const ACCELERATION: f32 = 3291.75;
-/// Pixels per second: 20% more than the 1260 it had (asked for by the user).
-const TOP_SPEED: f32 = 1512.0;
+/// The player's mass at the start of each level: 10% less than the 3.564 it had (asked for by the
+/// user), which was 10% more than 3.24. Powerups raise it (see `powerups.rs`).
+pub const MASS: f32 = 3.2076;
+/// 10% more than the 3291.75 it had (asked for by the user, for every ball: a 10% higher top
+/// speed, reached just as quickly). Also marks the gravity well's danger zone (see `spikes.rs`).
+pub const ACCELERATION: f32 = 3620.925;
+/// Pixels per second: 10% more than the 1512 it had, along with the acceleration (before that,
+/// 1260, raised by 20% at the user's request).
+const TOP_SPEED: f32 = 1663.2;
 /// About 2.18, less than any enemy's 2.5: with a higher top speed, the yellow ball takes a little
-/// longer to get up to speed than they do (90% of it in about 1.06 s; 1.16 s before the 10% more
-/// thrust, 0.9 s before the top speed went up), and coasts further.
+/// longer to get up to speed than they do (90% of it in about 1.06 s), and coasts further.
 pub const DRAG: f32 = ACCELERATION / TOP_SPEED;
 const BOUNCINESS: f32 = 0.75;
 

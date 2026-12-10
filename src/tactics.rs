@@ -1041,7 +1041,7 @@ mod tests {
             velocity: Vec2::ZERO,
             radius: 12.0,
             drag: 2.5,
-            max_acceleration: 2640.0,
+            max_acceleration: 2904.0,
         }
     }
 
@@ -1198,8 +1198,9 @@ mod tests {
 
     #[test]
     fn a_fast_yellow_ball_is_met_head_on() {
-        // The yellow ball races right along the middle; a red ball waits ahead of it, off its line.
-        let yellow = yellow_ball(Vec2::new(-400.0, 0.0), Vec2::new(1000.0, 0.0));
+        // The yellow ball races right along the middle; a red ball waits ahead of it, off its line,
+        // far enough ahead to get in its way.
+        let yellow = yellow_ball(Vec2::new(-600.0, 0.0), Vec2::new(1000.0, 0.0));
         let target = target(Vec2::new(300.0, 100.0), yellow, Vec2::X);
         // It goes for the spot right in front of the yellow ball, on its line, to hit it head-on.
         assert!(target.y.abs() < 5.0, "target {target}");

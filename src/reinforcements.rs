@@ -3,8 +3,8 @@
 //! The heavy balls are hard to beat with a fresh yellow ball, and powerups only come from
 //! knocked-out enemies. So once the red balls are all gone and only heavy ones remain, after a
 //! short pause a wave of new red balls grows into the arena. The waves build up: the first brings
-//! at least one red ball, the second at least two, every later one at least three (`RED_WAVE_FLOORS`).
-//! At most `CAP_AT_START_MASS` (3) for a fresh yellow ball, and the cap grows in step with the
+//! at least one red ball, the second at least three, every later one at least four (`RED_WAVE_FLOORS`).
+//! At most `CAP_AT_START_MASS` (4) for a fresh yellow ball, and the cap grows in step with the
 //! yellow ball's mass (50% heavier, 50% more), so a powered-up player faces bigger waves. Each one grows in
 //! under a ring that closes in on it. They fight like any red ball, and like any red ball they
 //! may drop a powerup: a chance to bulk up before taking on the heavy balls. They count as enemies
@@ -34,13 +34,14 @@ use crate::thinking_caps::{ThinkingCap, gets_thinking_cap};
 
 /// How long the heavy balls are left alone before red balls start to materialize, in seconds.
 const DELAY_SECONDS: f32 = 1.5;
-/// How many red balls a red wave brings at least: the first wave 1, the second 2, and every later
-/// one 3 (asked for by the user: waves that build up). Never more than the cap, though: see
-/// `wave_size`.
-const RED_WAVE_FLOORS: [usize; 3] = [1, 2, 3];
-/// How many red balls materialize at a time at most, for a yellow ball at its starting mass. The
-/// cap grows in step with the yellow ball's mass: see `wave_cap`.
-const CAP_AT_START_MASS: f32 = 3.0;
+/// How many red balls a red wave brings at least: the first wave 1, the second 3, and every later
+/// one 4 (asked for by the user: waves that build up; it was 1, 2, 3 until the user asked for a
+/// third more). Never more than the cap, though: see `wave_size`.
+const RED_WAVE_FLOORS: [usize; 3] = [1, 3, 4];
+/// How many red balls materialize at a time at most, for a yellow ball at its starting mass (3
+/// until the user asked for a third more). The cap grows in step with the yellow ball's mass: see
+/// `wave_cap`.
+const CAP_AT_START_MASS: f32 = 4.0;
 /// After the first wave, on levels with timed waves, the next one comes after a random wait
 /// between these two, in seconds (any length in between equally likely).
 const MIN_WAVE_INTERVAL: f32 = 5.0;
@@ -378,14 +379,14 @@ mod tests {
 
     #[test]
     fn wave_cap_grows_in_step_with_the_players_mass() {
-        assert_eq!(wave_cap(player::MASS), 3);
-        // 20% heavier: 3.6 rounds to 4.
-        assert_eq!(wave_cap(player::MASS * 1.2), 4);
-        // 60% heavier: 4.8 rounds to 5. (Not 50%: exactly 4.5 rounds either way, depending on
-        // the last bit of the float.)
-        assert_eq!(wave_cap(player::MASS * 1.6), 5);
+        assert_eq!(wave_cap(player::MASS), 4);
+        // 20% heavier: 4.8 rounds to 5. (Not 12.5% or 37.5%: exactly 4.5 or 5.5 rounds either
+        // way, depending on the last bit of the float.)
+        assert_eq!(wave_cap(player::MASS * 1.2), 5);
+        // 60% heavier: 6.4 rounds to 6.
+        assert_eq!(wave_cap(player::MASS * 1.6), 6);
         // Twice as heavy, twice as many.
-        assert_eq!(wave_cap(player::MASS * 2.0), 6);
+        assert_eq!(wave_cap(player::MASS * 2.0), 8);
     }
 
     #[test]
@@ -396,30 +397,30 @@ mod tests {
         // Random sizes: try plenty.
         for _ in 0..100 {
             let size = red_wave(0, 0);
-            assert!((1..=3).contains(&size), "size {size}");
-            assert!(red_wave(0, 2) <= 1);
+            assert!((1..=4).contains(&size), "size {size}");
+            assert!(red_wave(0, 3) <= 1);
         }
-        assert_eq!(red_wave(0, 3), 0);
-        // The floor doesn't beat the cap: two red balls are still around, so the third wave
+        assert_eq!(red_wave(0, 4), 0);
+        // The floor doesn't beat the cap: three red balls are still around, so the third wave
         // brings only one more.
-        assert_eq!(red_wave(2, 2), 1);
+        assert_eq!(red_wave(2, 3), 1);
     }
 
     #[test]
-    fn red_waves_build_up_from_one_ball_to_three() {
+    fn red_waves_build_up_from_one_ball_to_four() {
         let red_wave = |waves_called| wave_size(Reinforcement::Red, waves_called, player::MASS, 0);
         // Random sizes: try plenty.
         for _ in 0..100 {
             let first = red_wave(0);
             let second = red_wave(1);
-            assert!((1..=3).contains(&first), "first wave {first}");
-            assert!((2..=3).contains(&second), "second wave {second}");
-            assert_eq!(red_wave(2), 3);
-            assert_eq!(red_wave(7), 3);
+            assert!((1..=4).contains(&first), "first wave {first}");
+            assert!((3..=4).contains(&second), "second wave {second}");
+            assert_eq!(red_wave(2), 4);
+            assert_eq!(red_wave(7), 4);
         }
         // A bigger yellow ball raises the cap, not the floor.
         let big_wave = wave_size(Reinforcement::Red, 2, player::MASS * 2.0, 0);
-        assert!((3..=6).contains(&big_wave), "big wave {big_wave}");
+        assert!((4..=8).contains(&big_wave), "big wave {big_wave}");
     }
 
     #[test]

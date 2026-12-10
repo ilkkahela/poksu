@@ -133,7 +133,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   `1 + bounciness`. Skipped (returns `None`) if the sides are already separating; otherwise returns
   `Some(approach speed)`.
 - Ball-ball: overlapping pairs are pushed apart (the lighter one moves more), then resolved with the
-  average of both bodies' bounciness. Hits at `impact_speed ≥ MIN_KICK_SPEED` (350; a fresh yellow smashes red from ~385) then get
+  average of both bodies' bounciness. Hits at `impact_speed ≥ MIN_KICK_SPEED` (350; a fresh yellow smashes red from ~406) then get
   `kick_apart`: an extra equal-and-opposite impulse of `BALL_HIT_KICK` (0.8) × impact speed, so balls
   separate at (bounciness + 0.8) × approach speed: faster than they came (deliberately violent; the
   user asked for it). Momentum is kept. Walls get no kick. The threshold keeps slow shoving calm
@@ -154,11 +154,11 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 |---|---|---|---|---|
 | Count | 1 | per level: 2 (level 1), else 4 | per level: 0, 1 (level 3), 2 (4+) | per level: 1 (5–8), 2 (9) |
 | Look | yellow, radius 18, `Eyes::Googly` | red, radius 12, `Eyes::Beady` (small solid black dot eyes, angry eyebrows) | green, radius 30, `Eyes::Beady` | turquoise, radius 40, `Eyes::Beady` |
-| Mass | 3.564 (grows with powerups) | 1.315 | 18.48 | 41.58 |
-| Acceleration / drag | 3291.75 / ~2.18 (`DRAG` = `ACCELERATION` / `TOP_SPEED`; top speed 1512 px/s) | 2640 / 2.5 (top speed 1056 px/s) | 1122 / 2.5 (top speed 449 px/s) | 660 / 2.5 (top speed 264 px/s) |
+| Mass | 3.2076 (grows with powerups) | 1.315 | 18.48 | 41.58 |
+| Acceleration / drag | 3620.925 / ~2.18 (`DRAG` = `ACCELERATION` / `TOP_SPEED`; top speed 1663.2 px/s) | 2904 / 2.5 (top speed 1162 px/s) | 1234.2 / 2.5 (top speed 494 px/s) | 726 / 2.5 (top speed 290 px/s) |
 | Bounciness | 0.75 | 0.9 | 0.5 | 0.4 |
 | Lives | 5 per run, carried between levels, +3 per cleared level | 2 each (+ a thinking cap's hit) | 2 each (+ cap) | 2 (+ cap) |
-| Powerup drop | – | 40.5%, `Heavier` (×1.15 mass) | 54%, `MuchHeavier` (×1.375 mass) | 100%, `Huge` (×1.75 mass) |
+| Powerup drop | – | 40.5%, `Heavier` (×1.1125 mass) | 54%, `MuchHeavier` (×1.28125 mass) | 100%, `Huge` (×1.5625 mass) |
 | Jolt / recoil scale | – | – | 1.0 | 0.44 (green mass / its mass) |
 | Start (`LevelSetup`, in `levels.rs`) | (-300, 0); levels 8–10: (-200, 250) | (300, ±80), (420, ±200) (none on y = 0); levels 9–10: own band; each scattered at spawn (see below) | one: (600, 0); two: (600, ±300); levels 9–10: own band | (620, 0), behind the reds; levels 9–10: own band |
 
@@ -174,15 +174,25 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   they're set from `smash::THRESHOLD_MASS` (3.24, the old starting mass), not `player::MASS`, so a fresh
   yellow now smashes red from ~385 px/s (was ~404) and stuns green from ~1145 (1200), turquoise from ~1380
   (1450). Point of no return at an intense well ~129 → ~123 px. Measurements below are from before.
-- Balance: the player is about 2.7× as heavy and 43% faster than each red ball, so it hits far
-  harder (about 5.6× the kinetic energy at top speed). The green ball is the opposite: 5.2× as heavy
-  as the player, so yellow bounces off it, and its thrust force (mass × acceleration = 20730) beats a
-  fresh yellow's (11730) in a head-on shoving match until yellow has about 1.8× its mass (a huge and
-  a small pickup, ×2.01 → 23610; a huge one alone, ×1.75 → 20530, falls just short).
+- Everyone faster, yellow lighter (asked for by the user, along with weaker powerups and bigger waves):
+  yellow's starting mass −10% (3.564 → 3.2076, a hair under `THRESHOLD_MASS`), and every ball's
+  acceleration +10% with its drag kept, so every top speed is 10% higher and reached just as quickly
+  (yellow 1512 → 1663, red 1056 → 1162, green 449 → 494, turquoise 264 → 290 px/s). The hit thresholds
+  stayed at their energies: a fresh yellow smashes red from ~406 px/s (was ~385), stuns green from ~1206
+  (~1145), turquoise from ~1457 (~1380). Shoving force: yellow 11730 → 11610 (less mass, more thrust), green
+  20730 → 22810, turquoise 27440 → 30190. Points of no return at the wells and the enemies' keep-out zones
+  shrank ~5% (more thrust); at an intense well yellow's is ~123 → ~118 px. The tactics test "a fast yellow
+  ball is met head-on" now starts yellow at x = −600 (was −400): the faster yellow got to the meeting point
+  before the red could line up, and it charged instead. Measurements below are from before.
+- Balance: the player is about 2.4× as heavy and 43% faster than each red ball, so it hits far
+  harder (about 5× the kinetic energy at top speed). The green ball is the opposite: 5.8× as heavy
+  as the player, so yellow bounces off it, and its thrust force (mass × acceleration = 22810) beats a
+  fresh yellow's (11610) in a head-on shoving match until yellow has about twice its mass (a huge and
+  a big pickup, ×2.00 → 23250; a huge and two small ones, ×1.93 → 22460, fall just short).
   Tested with the earlier green (mass 14, acceleration 1000, force 14000): fresh yellow was pushed
   back ~30 px/s; after one `MuchHeavier` pickup (×1.5 → 18900) yellow drove green back ~100 px/s.
   The files hold independent numbers: retuning one does not change the others.
-  Turquoise: force 41.58 × 660 = 27440, so yellow needs about 2.3× its mass (huge + big → 28230; huge + two small → 27150 falls just short).
+  Turquoise: force 41.58 × 726 = 30190, so yellow needs about 2.6× its mass (two huge + small → 31550; huge + two big → 29790 falls just short).
   History of the enemy numbers: an earlier retune raised every enemy's mass and acceleration by 10%;
   then the user asked for red +20% "punch" (mass 0.913 → 1.096), green 20% quicker (acceleration 935 → 1122), turquoise +35%
   mass and punch (30.8 → 41.58; its jolt / recoil scale shrank in proportion, 0.6 → 0.44). Punch is
@@ -216,9 +226,10 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
      - `Obstacle::spikes` (every enemy, per `Spikes`): margin `spike_margin`, avoidance `spike_avoidance`.
        Keep-out distance: `KILL_REACH + radius`; for a `GravityWell` at least
        `well.point_of_no_return(max_acceleration × well_thrust_share)` (where the pull takes that share of
-       its thrust; at levels 8–10: red ~220 px, green ~300, turquoise ~390). Why not the full-thrust point
+       its thrust; at levels 8–10: red ~208 px, green ~285, turquoise ~371; ~5% less than before every
+       ball's acceleration went up 10%). Why not the full-thrust point
        of no return: heavy balls kept there were knocked in by each other's pops (a green died in all 3
-       test runs). Red's 0.4 offsets its bigger thrust, which alone would have shrunk its zone to ~195 px.
+       test runs). Red's 0.4 offsets its bigger thrust, which alone would have shrunk its zone to ~186 px.
      - `Obstacle::colleague` (another enemy; keep-out = both radii, touching). Every red ball dodges heavy
        balls (the user asked them to avoid green and turquoise): `HEAVY_BALL_MARGIN` (80),
        `HEAVY_BALL_AVOIDANCE` (1.2). Thinking caps also dodge every other enemy (bumps pop them apart):
@@ -337,8 +348,8 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   speed)` (½ m v²) ≥ `SMASH_ENERGY` gives the red ball `KNOCKBACK` (0.8) × impact speed extra velocity away
   from the player, clears its `Steering`, and inserts `Dazed::default()` (lasts `DAZE_TIME`, 1.2 s).
   Hitting a dazed ball again restarts the daze. `SMASH_ENERGY` = 1.33 × the hit of a yellow of
-  `THRESHOLD_MASS` (3.24, its starting mass until it got 10% heavier) at 350 px/s (the user asked for 33%
-  more): a fresh yellow (3.564) needs ~385 px/s, one at double mass ~272 (unit tests).
+  `THRESHOLD_MASS` (3.24, its starting mass until it got 10% heavier, then 10% lighter again) at 350 px/s
+  (the user asked for 33% more): a fresh yellow (3.2076) needs ~406 px/s, one at double mass ~287 (unit tests).
   It used to be a flat 350 px/s for any yellow.
 - Knockout speed: the smash also sets the red ball's `SpeedLimit` to `knockout_speed_limit(player mass)`
   = `adversary::SPEED_LIMIT` (2500) × player mass / `player::MASS` (relative to a fresh yellow, whatever its mass), clamped to 1..`MAX_KNOCKOUT_SPEED_FACTOR`
@@ -347,7 +358,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   Measured (head-on, yellow 1260 px/s into a red at 1000 px/s, impact 2100): fresh yellow → red capped
   at 2500; double-mass yellow → 5000, reaching the wall 0.2 s later, limit back to 2500 after the bounce.
 - `stun_heavy_balls`: a yellow-heavy hit with `hit_energy` ≥ the kind's `stun_energy` (a yellow of
-  `THRESHOLD_MASS` at 1200 px/s for green, 1450 for turquoise; a fresh one at ~1145 and ~1380) dazes the heavy ball too.
+  `THRESHOLD_MASS` at 1200 px/s for green, 1450 for turquoise; a fresh one at ~1206 and ~1457) dazes the heavy ball too.
 - `chase_player` skips `Dazed` balls (the `SteerableAdversary` filter), so they just glide.
 - Tuned so a full-speed smash from mid-arena reaches the wall in the 1600×900 arena
   (measured before the ball-hit kick: knocked back at ~2300 px/s, hits the wall ~0.8 s later;
@@ -379,9 +390,10 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 - Enemies carry `DropsPowerup { chance, kind }` (set where they spawn); `lose_lives` copies
   it into `LifeLost.drops_powerup`. `drop_powerups`: on a knockout, roll `fastrand::f32() < chance`
   and spawn a `Powerup` where the ball died. First lost lives and the player never drop one.
-- `PowerupKind` holds each kind's numbers: `Heavier` (red's: ×1.2 mass, radius 10, light blue),
-  `MuchHeavier` (green's: ×1.5 mass, radius 14, violet) and `Huge` (turquoise's, always: ×2 mass,
-  radius 20, pink).
+- `PowerupKind` holds each kind's numbers: `Heavier` (red's: ×1.1125 mass, radius 10, light blue),
+  `MuchHeavier` (green's: ×1.28125 mass, radius 14, violet) and `Huge` (turquoise's, always: ×1.5625 mass,
+  radius 20, pink). The user nerfed them twice, each time to 75% of the extra mass: ×1.2, ×1.5, ×2 →
+  ×1.15, ×1.375, ×1.75 → now.
 - Enemies die at walls, so a new powerup is pushed toward the arena middle (`DRIFT_SPEED` 300 px/s),
   then slowly gravitates to the middle (the user asked for it): every `WANDER_INTERVAL` (0.5 s)
   `random_wander_velocity` picks a new target velocity: speed `GRAVITATE_SPEED` (40 px/s) × N(1,
@@ -403,12 +415,12 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 ## Meteor trail (`src/meteor_trail.rs`)
 
 - Shows the player when a hit will be violent: while a ball with `MeteorTrail` (only yellow; reds
-  cruise at up to 1056 px/s and would always have one) goes ≥ `physics::MIN_KICK_SPEED` (350; a fresh
-  yellow smashes red from ~385), `drop_embers` drops `Ember` mesh entities along the path covered since last frame,
+  cruise at up to 1162 px/s and would always have one) goes ≥ `physics::MIN_KICK_SPEED` (350; a fresh
+  yellow smashes red from ~406), `drop_embers` drops `Ember` mesh entities along the path covered since last frame,
   one every `EMBER_SPACING` (4) px of travel (distance-based, so frame-rate independent). Each lands up
   to `EMBER_SCATTER` × radius to the side and drifts sideways. Size grows from `MIN_EMBER_SIZE` (0.35) to
   `MAX_EMBER_SIZE` (0.7) × radius between 350 and `SPEED_FOR_FULL_TRAIL` (1200) px/s.
-- `burn_out_embers`: over `EMBER_LIFETIME_SECONDS` (0.1; tail ~150 px at top speed) an ember shrinks
+- `burn_out_embers`: over `EMBER_LIFETIME_SECONDS` (0.1; tail ~166 px at top speed) an ember shrinks
   to nothing and cools through `COOLING_COLORS` (orange tones cooling to dark red, alpha 0.8 → 0.4: the user asked for a
   thick, short, orangeish trail, after first asking for a subtler white-hot one) by swapping between 4 shared materials (`EmberLook`, made at `Startup`), only when the color stage changes.
   Embers sit at z −0.5, under the balls, so the newest are hidden behind the ball.
@@ -418,14 +430,17 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 ## Reinforcements (`src/reinforcements.rs`)
 
 - Purpose: powerups only come from knocked-out enemies, and a fresh yellow struggles with heavy balls alone.
-- `wave_cap(mass)` = `CAP_AT_START_MASS` (3) × mass / `player::MASS` (3.564), rounded, at least 1:
-  3 fresh, 4 after ×1.2, 5 after ×1.6, 6 at double mass (unit test; ×1.5 gives exactly 4.5, which rounds
-  either way depending on the float's last bit). Bigger player, bigger waves.
+- `wave_cap(mass)` = `CAP_AT_START_MASS` (4; 3 until the user asked for a third more) × mass / `player::MASS`
+  (3.2076), rounded, at least 1: 4 fresh, 5 after ×1.2, 6 after ×1.6, 8 at double mass (unit test; ×1.125
+  and ×1.375 give exactly 4.5 and 5.5, which round either way depending on the float's last bit). Bigger
+  player, bigger waves.
 - Wave rules (asked for by the user; the caps and "only while the level's own heavy balls stand" are
   ours, to keep levels winnable):
   - First wave: `DELAY_SECONDS` (1.5) after the red balls are all gone while a heavy ball stands.
-  - Red waves build up (asked for by the user): `RED_WAVE_FLOORS` [1, 2, 3] is the least each brings
-    (first wave 1, second 2, every later one 3; `red_wave_floor(waves.called)`; red waves always come
+  - Red waves build up (asked for by the user): `RED_WAVE_FLOORS` [1, 3, 4] is the least each brings
+    (first wave 1, second 3, every later one 4; it was [1, 2, 3] until the user asked for a third more:
+    with the cap, 13.5 → 18 red balls on average over the first five waves, for a fresh yellow that
+    clears the field between waves; `red_wave_floor(waves.called)`; red waves always come
     before green ones, so `called` counts red waves). Unit test.
   - `LevelSetup.timed_waves` (levels 4–10): after the first wave, the next also comes when `Waves.wave_timer`
     runs out, red balls left or not: uniform `MIN_WAVE_INTERVAL`..`MAX_WAVE_INTERVAL` (5–10 s), new
@@ -436,7 +451,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
     "reds all gone" wait would fire every 1.5 s). Unit test: levels with green waves have timed waves.
   - Caps (`wave_size`): a red wave brings `fastrand::usize(floor..=cap)` (floor clamped to the cap) but
     tops the red reinforcements on the field up to `wave_cap` at most, even below the floor (the user
-    chose this: with 2 left, the third wave brings 1; unit test); a green wave nothing while `MAX_GREEN_REINFORCEMENTS` (2)
+    chose this: with 3 left, the third wave brings 1; unit test); a green wave nothing while `MAX_GREEN_REINFORCEMENTS` (2)
     green reinforcements are around. A wave that would bring nobody is skipped and doesn't count.
   - Waves only come while one of the level's own heavy balls stands (`With<HeavyBall>,
     Without<Reinforcement>`): with green reinforcements counting, the waves could never stop.
@@ -453,7 +468,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   `Materializing` and `DespawnOnExit` are removed and `red_ball(position)` or `green_ball(position)` is
   inserted: a normal enemy (counts for the win, may drop a powerup). With the level's `thinking_cap_share`
   as chance (`gets_thinking_cap`), it also gets a `ThinkingCap`: it puts the cap on as it lands.
-- Measured (back when level 5 had 3 red waves before green; its reds removed at the start, heavy balls unkillable, yellow idle with 999 lives,
+- Measured (back when level 5 had 3 red waves before green and the cap was 3; its reds removed at the start, heavy balls unkillable, yellow idle with 999 lives,
   50 s): red waves at 2.4 s (1 ball), 10.5 (1, topping up to 3), 17.0 (2); green at 22.8 and 30.8; a
   timer at ~39 s brought nothing (2 green reinforcements around); after both were knocked out, the
   next green came at 48.2. With the heavy balls killable, the waves stopped once they were gone.
@@ -743,13 +758,13 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   mass, like gravity. The strength comes from the level: 2×10⁷ on level 7 (`MILD_GRAVITY`), 5×10⁷ on
   level 8 (`INTENSE_GRAVITY`). With 5×10⁷: 1000 px: 50 px/s²; 300 px: 560; 100 px: 5000; 30 px: 55,000.
   `GravityWell::point_of_no_return(thrust)` = √(gravity / thrust), where the pull equals the thrust
-  (at 5×10⁷: yellow ~123 px, red ~140, green ~240, turquoise ~290). Unit tests (inverse square; pull at the point of no return).
+  (at 5×10⁷: yellow ~118 px, red ~131, green ~201, turquoise ~262). Unit tests (inverse square; pull at the point of no return).
   Measured: yellow with no input is pulled in from its start in ~2.2 s (level 8 with the well below the middle; ~1.2 s from the corner well). With yellow held
   in a corner for 10 s (4 runs) no enemy died in the well (after the AI changes above); dazed reds
   still fall in. `draw_gravity_well_rings` (the user asked for subtler rings that still show the inverse-square
   danger): contour rings of the pull, so they bunch up toward the well (radius =
   `point_of_no_return(player::ACCELERATION × pull share)`), with alpha ∝ pull (`RING_MAX_ALPHA` 0.3 at
-  yellow's point of no return, ~123 px at level 8, ~78 at level 7, and inside it), in `RING_COLOR`, a
+  yellow's point of no return, ~118 px at level 8, ~74 at level 7, and inside it), in `RING_COLOR`, a
   shade darker than the magenta spikes (the user asked for darker). They span 6 doublings of the pull
   outside that point (outermost nearly invisible) and 2 inside, with `rings_per_pull_doubling()` =
   gravity / `GRAVITY_FOR_ONE_RING_PER_DOUBLING` (2×10⁷), at least 1: level 7 has 8 rings, level 8

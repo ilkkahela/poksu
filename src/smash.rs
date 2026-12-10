@@ -29,14 +29,14 @@ use crate::player::{self, Player};
 
 /// The hit thresholds (smashing a red ball here, stunning heavy ones: see `heavy_balls.rs`) are
 /// the energy of a yellow ball this heavy at some speed. It was the yellow ball's starting mass
-/// until the user made it 10% heavier, to punch harder: the thresholds stayed, so the extra mass
-/// counts.
+/// until the user made it 10% heavier, to punch harder, and later 10% lighter again (3.2076, a
+/// hair under this): the thresholds stayed, so the mass counts.
 pub const THRESHOLD_MASS: f32 = 3.24;
 
 /// A hit from the yellow ball needs at least this much energy to smash a red ball: 33% more than
 /// a yellow ball of `THRESHOLD_MASS` hitting at 350 px/s, which is what it used to take (the user
-/// asked for it, along with heavier, quicker red balls). A fresh yellow ball (10% heavier) needs
-/// about 385 px/s (404 before), one at double mass about 272.
+/// asked for it, along with heavier, quicker red balls). A fresh yellow ball (1% lighter) needs
+/// about 406 px/s, one at double mass about 287.
 const SMASH_ENERGY: f32 = hit_energy(THRESHOLD_MASS, 350.0) * 1.33;
 /// A smashed red ball gets this fraction of the impact speed as extra speed away from the player,
 /// on top of the normal bounce.
@@ -336,12 +336,13 @@ mod tests {
     }
 
     #[test]
-    fn a_heavier_fresh_yellow_ball_smashes_at_lower_speed() {
-        // 10% heavier than it was: about 404 / √1.1 ≈ 385 px/s.
-        assert!(hit_energy(player::MASS, 384.0) < SMASH_ENERGY);
-        assert!(hit_energy(player::MASS, 386.0) >= SMASH_ENERGY);
-        // Twice as heavy again, it smashes even at 280 px/s.
-        assert!(hit_energy(player::MASS * 2.0, 280.0) >= SMASH_ENERGY);
+    fn a_heavier_yellow_ball_smashes_at_lower_speed() {
+        // A fresh one is 1% lighter than the threshold mass: about 404 × √1.01 ≈ 406 px/s.
+        assert!(hit_energy(player::MASS, 405.0) < SMASH_ENERGY);
+        assert!(hit_energy(player::MASS, 407.0) >= SMASH_ENERGY);
+        // Twice as heavy, it smashes even at 290 px/s.
+        assert!(hit_energy(player::MASS * 2.0, 285.0) < SMASH_ENERGY);
+        assert!(hit_energy(player::MASS * 2.0, 290.0) >= SMASH_ENERGY);
     }
 
     #[test]

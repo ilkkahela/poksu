@@ -32,12 +32,14 @@ pub enum PowerupKind {
 }
 
 impl PowerupKind {
-    /// Picking it up multiplies the yellow ball's mass by this.
+    /// Picking it up multiplies the yellow ball's mass by this. The extra mass is 75% of what it
+    /// was (asked for by the user): it was ×1.15, ×1.375 and ×1.75, and before that ×1.2, ×1.5
+    /// and ×2.
     fn mass_boost(self) -> f32 {
         match self {
-            PowerupKind::Heavier => 1.15,
-            PowerupKind::MuchHeavier => 1.375,
-            PowerupKind::Huge => 1.75,
+            PowerupKind::Heavier => 1.1125,
+            PowerupKind::MuchHeavier => 1.28125,
+            PowerupKind::Huge => 1.5625,
         }
     }
 

@@ -14,7 +14,7 @@ use crate::physics::{Body, MIN_KICK_SPEED, PhysicsStep, Velocity};
 /// than frames, so the trail looks the same at any frame rate.
 const EMBER_SPACING: f32 = 4.0;
 /// How long an ember glows, in seconds. With the ball at full speed, this makes the tail
-/// about 1512 × 0.1 = 151 pixels long.
+/// about 1663 × 0.1 = 166 pixels long.
 const EMBER_LIFETIME_SECONDS: f32 = 0.1;
 /// Ember size when dropped, as a fraction of the ball's radius: from this just above
 /// `MIN_KICK_SPEED`

@@ -136,7 +136,7 @@ pub struct Spikes;
 /// | distance | pull  | |
 /// |---------:|------:|-|
 /// |     1000 |    50 | a drift, anywhere on the field |
-/// |      300 |   560 | a bit under a turquoise ball's thrust (660) |
+/// |      300 |   560 | a bit under a turquoise ball's thrust (726) |
 /// |      100 |  5000 | more than any thrust |
 /// |       30 | 55000 | violent |
 #[derive(Component)]
@@ -665,7 +665,7 @@ mod tests {
 
     #[test]
     fn at_the_point_of_no_return_the_pull_matches_the_thrust() {
-        let turquoise_thrust = 660.0;
+        let turquoise_thrust = 726.0;
         let pull = WELL.pull_at(WELL.point_of_no_return(turquoise_thrust));
         assert!((pull - turquoise_thrust).abs() < 0.1, "pull {pull}");
     }
