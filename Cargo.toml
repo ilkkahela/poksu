@@ -16,9 +16,12 @@ fastrand = "2"
 # This keeps debug builds smooth without slowing down iteration.
 [profile.dev]
 opt-level = 1
+# Panics still show file and line in our code.
+debug = "line-tables-only"
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 lto = "thin"
