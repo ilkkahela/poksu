@@ -7,8 +7,7 @@
 //!   the second finishes it. One in a thinking cap takes a hit more: the first only knocks the
 //!   cap off (see `thinking_caps.rs`). When all adversaries are gone, the level is cleared.
 //! - After a wall hit that isn't fatal, the ball blinks for a moment, and further wall hits don't count.
-//! - Touching spikes (see `spikes.rs`) knocks an adversary out at once, blinking or not. The player
-//!   is thrown back out instead, for one life, like a wall hit.
+//! - Touching spikes (see `spikes.rs`) counts as a wall hit, for the player and adversaries alike.
 //! - Each level starts with a text explaining what's new in it. The balls appear when you press
 //!   Space (or Enter, or the gamepad's bottom button).
 //! - Clearing a level shows how long it took.
@@ -25,7 +24,6 @@ use crate::levels::{LEVELS, LIVES_PER_CLEARED_LEVEL, Level, PlayerLives, award_e
 use crate::physics::{Body, PhysicsStep, WallHit};
 use crate::player::Player;
 use crate::powerups::DropsPowerup;
-use crate::spikes::Shredded;
 use crate::thinking_caps::ThinkingCap;
 
 /// The level's intro text stays up at least this long before a key press starts the level.
@@ -37,7 +35,7 @@ const GET_READY_TIME: Duration = Duration::from_secs(1);
 /// After losing a life (to a wall or either spikes), the yellow ball can't lose another for this long.
 const PLAYER_RECOVERY_TIME: Duration = Duration::from_millis(1600);
 /// Enemies recover much quicker than yellow, and without blinking (the user asked for both).
-const ADVERSARY_RECOVERY_TIME: Duration = Duration::from_millis(400);
+const ADVERSARY_RECOVERY_TIME: Duration = Duration::from_millis(200);
 const BLINKS_PER_SECOND: f32 = 8.0;
 /// Each time an adversary loses a life, its color moves this fraction of the way toward black.
 /// 0.3 keeps a red ball clearly red, just darker.
@@ -52,7 +50,7 @@ const MESSAGE_Z: f32 = 10.0;
 
 pub struct GamePlugin;
 
-/// Where balls lose lives. Anything that deals damage (by sending `WallHit` or `Shredded`) runs
+/// Where balls lose lives. Anything that deals damage (by sending `WallHit`) runs
 /// before it, so the damage counts in the same frame.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LoseLives;
@@ -175,29 +173,18 @@ type DamageableBall = (
     Has<ThinkingCap>,
 );
 
-/// How much a hit takes.
-enum Damage {
-    /// A wall hit: one life, and none while the ball is still recovering from the last one.
-    OneLife,
-    /// Spikes: every life, recovering or not.
-    AllLives,
-}
-
-/// Wall hits and spikes take lives. A ball that runs out is knocked out: it's removed, and
+/// Wall hits (touching spikes counts as one) take a life, but none while the ball is still
+/// recovering from the last one. A ball that runs out is knocked out: it's removed, and
 /// `LifeLost` tells the explosions and powerups about it.
 fn lose_lives(
     mut wall_hits: MessageReader<WallHit>,
-    mut shredded: MessageReader<Shredded>,
     mut balls: Query<DamageableBall>,
     mut materials: ResMut<Assets<ColorMaterial>>,
     mut lost_lives: MessageWriter<LifeLost>,
     mut knockouts: ResMut<KnockoutCount>,
     mut commands: Commands,
 ) {
-    let wall_damage = wall_hits.read().map(|hit| (hit.body, Damage::OneLife));
-    let spike_damage = shredded.read().map(|shred| (shred.ball, Damage::AllLives));
-
-    for (ball, damage) in wall_damage.chain(spike_damage) {
+    for &WallHit { body: ball } in wall_hits.read() {
         // Balls without lives don't take damage.
         let Ok((
             mut lives,
@@ -215,16 +202,13 @@ fn lose_lives(
 
         // Already knocked out earlier this frame (say, by a wall and spikes at once): it's
         // removed at the end of the frame, and must not explode twice.
-        if lives.0 == 0 {
+        if lives.0 == 0 || recovering {
             continue;
         }
 
-        match damage {
-            Damage::OneLife if recovering => continue,
-            // The thinking cap takes the hit: it's knocked off, and the ball keeps its lives.
-            Damage::OneLife if wears_thinking_cap => {}
-            Damage::OneLife => lives.0 -= 1,
-            Damage::AllLives => lives.0 = 0,
+        // A thinking cap takes the hit: it's knocked off, and the ball keeps its lives.
+        if !wears_thinking_cap {
+            lives.0 -= 1;
         }
 
         let color = materials

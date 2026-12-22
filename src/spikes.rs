@@ -1,10 +1,10 @@
-//! Spikes: small spiky stars fixed in place that knock out any enemy touching them, whatever lives
-//! it has left. Which ones a level has depends on the level (see `levels.rs`): a red one above the
-//! middle (the "shredder"), and a magenta one below it that is also a gravity well (levels 8 to 10
+//! Spikes: small spiky stars fixed in place that cost any ball touching them a life, and throw it
+//! back out: enemies are spewed out in a random direction. Which ones a level has depends on the
+//! level (see `levels.rs`): a red one above the middle (the "shredder"), and a magenta one below it that is also a gravity well (levels 8 to 10
 //! move them into opposite corners, and on levels 9 and 10 both are gravity wells): it pulls every
 //! ball on the field toward itself, by the inverse-square law of
 //! real gravity. Far away that's a gentle drift; close in it gets violent, and past a ball's
-//! "point of no return" the pull beats the ball's own thrust and it's done for. Heavier balls have
+//! "point of no return" the pull beats the ball's own thrust and it falls in. Heavier balls have
 //! weaker thrust, so their point of no return is further out. Faint rings creeping into the
 //! well show the pull, and a stronger well has more of them.
 //!
@@ -15,8 +15,9 @@
 //! a life. The gravity well's spikes cost a life too, and punch the yellow ball violently back out
 //! (a mere bounce would only drop it straight back in).
 //!
-//! The spikes are scenery rather than balls: they never move, and only the yellow ball bounces off
-//! them. They appear with the level's intro text, so the player sees them before the balls arrive.
+//! The spikes are scenery rather than balls: they never move, and the physics doesn't know
+//! about them. They appear with the level's intro text, so the player sees them before the balls
+//! arrive.
 
 use std::f32::consts::TAU;
 
@@ -27,7 +28,7 @@ use bevy::prelude::*;
 use crate::arena::Arena;
 use crate::game::{GameState, LoseLives};
 use crate::levels::Level;
-use crate::physics::{Body, PhysicsStep, Velocity, WallHit, hit_wall};
+use crate::physics::{Body, PhysicsStep, SpeedLimit, Velocity, WallHit, hit_wall};
 use crate::player::{self, Player};
 
 /// Above and below the middle of the arena. The middle itself stays clear: powerups gather there
@@ -51,17 +52,26 @@ const SPIKE_COUNT: usize = 12;
 /// further. Only holding straight into the well for a whole second drags it back in.
 const WELL_PUNCH_SPEED: f32 = 3000.0;
 
+/// How fast any spikes spew an enemy out, in pixels per second. Red balls are the smallest, so they
+/// start deepest in a well's pull: at their usual speed limit (2500) they fell straight back into
+/// level 8's (simulated at 60 frames per second), so the spew raises that limit for one flight.
+const ENEMY_SPEW_SPEED: f32 = 3500.0;
+/// An enemy is spewed out in a random direction, up to this far (in radians, 60°) to either side
+/// of straight out. Never further, so it can't be thrown through the spikes, or skim along them and
+/// be pulled back in.
+const MAX_SPEW_TURN: f32 = TAU / 6.0;
+
 /// A ball thrown back out of spikes is put this far beyond just touching them. Next frame's
 /// touch check starts from here: exactly at touching distance, rounding errors would count it as
 /// touching again and keep throwing it back in place (seen in game: pinned for 0.4 s).
 const BACK_OUT_MARGIN: f32 = 1.0;
 
-/// A ball dies when its edge comes this close to the center: a little inside the tips, so a
-/// ball that's clearly only grazing a tip on screen survives.
+/// A ball is hit when its edge comes this close to the center: a little inside the tips, so a
+/// ball that's clearly only grazing a tip on screen gets away with it.
 pub const KILL_REACH: f32 = 14.0;
 
 /// Closer than this, the pull stops growing. Only keeps the numbers finite: a ball this close is
-/// already shredded.
+/// already touching the spikes.
 const MIN_PULL_DISTANCE: f32 = 10.0;
 /// Rings around the well show how its pull grows. They are contour lines of the pull, drawn
 /// brighter where it's stronger: by the inverse-square law they bunch up toward the middle.
@@ -83,7 +93,7 @@ const RING_COLOR: Color = Color::srgb(0.71, 0.11, 0.64);
 /// Thinner than the default gizmo lines (see `smash.rs`), so the rings stay in the background.
 const RING_LINE_WIDTH: f32 = 1.5;
 
-/// A slow, menacing turn, in radians per second. Only for show: they kill the same at any angle.
+/// A slow, menacing turn, in radians per second. Only for show: they hurt the same at any angle.
 const SPIN_SPEED: f32 = 0.6;
 
 const RED_SPIKE_COLOR: Color = Color::srgb(0.92, 0.1, 0.14);
@@ -92,7 +102,7 @@ const RED_CORE_COLOR: Color = Color::srgb(0.45, 0.02, 0.05);
 const MAGENTA_SPIKE_COLOR: Color = Color::srgb(0.95, 0.15, 0.85);
 const MAGENTA_CORE_COLOR: Color = Color::srgb(0.42, 0.03, 0.38);
 const CORE_RADIUS: f32 = 0.6 * INNER_RADIUS;
-/// Under the balls, so a ball being shredded is drawn on top.
+/// Under the balls, so a ball touching them is drawn on top.
 const SPIKES_Z: f32 = -0.2;
 /// The core sits just above the star, in the star's local space.
 const CORE_Z: f32 = 0.01;
@@ -101,8 +111,7 @@ pub struct SpikesPlugin;
 
 impl Plugin for SpikesPlugin {
     fn build(&self, app: &mut App) {
-        app.add_message::<Shredded>()
-            .init_gizmo_group::<WellRingGizmos>()
+        app.init_gizmo_group::<WellRingGizmos>()
             .add_systems(Startup, set_ring_line_width)
             .add_systems(OnEnter(GameState::GetReady), spawn_spikes)
             .add_systems(OnExit(GameState::Won), remove_spikes)
@@ -110,9 +119,7 @@ impl Plugin for SpikesPlugin {
             .add_systems(
                 Update,
                 (
-                    shred_balls_touching_spikes
-                        .after(PhysicsStep)
-                        .before(LoseLives),
+                    throw_balls_off_spikes.after(PhysicsStep).before(LoseLives),
                     spin_spikes,
                     pull_balls_into_gravity_wells.before(PhysicsStep),
                     draw_gravity_well_rings,
@@ -124,7 +131,7 @@ impl Plugin for SpikesPlugin {
     }
 }
 
-/// A spiky star. Every ball that touches one is shredded.
+/// A spiky star. Every ball that touches one loses a life and is thrown back out.
 #[derive(Component)]
 pub struct Spikes;
 
@@ -183,12 +190,6 @@ impl GravityWell {
     fn rings_per_pull_doubling(&self) -> f32 {
         (self.gravity / GRAVITY_FOR_ONE_RING_PER_DOUBLING).max(1.0)
     }
-}
-
-/// Sent when a ball touches spikes: it loses all its lives at once (see `game.rs`).
-#[derive(Message)]
-pub struct Shredded {
-    pub ball: Entity,
 }
 
 /// The level's spikes, if it has any.
@@ -301,19 +302,30 @@ fn star_mesh(points: usize, inner_radius: f32, outer_radius: f32) -> Mesh {
 /// can't overlap.
 type SpikesNotBall = (With<Spikes>, Without<Body>);
 
-/// Enemies touching any spikes are shredded. The yellow ball isn't: it bounces off the red
-/// shredder and is punched out of a gravity well, and either counts as a wall hit: one life.
+/// What throwing a ball off spikes needs: where it is and how it moves, its speed limit if it has
+/// one (red balls), and whether it's the yellow ball.
+type ThrowableBall = (
+    Entity,
+    &'static mut Transform,
+    &'static mut Velocity,
+    &'static Body,
+    Option<&'static mut SpeedLimit>,
+    Has<Player>,
+);
+
+/// Balls touching spikes are thrown back out, and it counts as a wall hit: one life. Enemies are
+/// spewed out in a random direction by any spikes. The yellow ball bounces off the red shredder and
+/// is punched out of a gravity well.
 ///
 /// Checks the whole stretch each ball moved this frame, not just where it ended up: close to the
 /// gravity well balls get so fast that they could otherwise skip right over the spikes.
-fn shred_balls_touching_spikes(
+fn throw_balls_off_spikes(
     time: Res<Time>,
     spikes: Query<(&Transform, Has<GravityWell>), SpikesNotBall>,
-    mut balls: Query<(Entity, &mut Transform, &mut Velocity, &Body, Has<Player>)>,
-    mut shredded: MessageWriter<Shredded>,
+    mut balls: Query<ThrowableBall>,
     mut wall_hits: MessageWriter<WallHit>,
 ) {
-    for (ball, mut ball_transform, mut velocity, body, is_player) in &mut balls {
+    for (ball, mut ball_transform, mut velocity, body, mut speed_limit, is_player) in &mut balls {
         let ball_position = ball_transform.translation.truncate();
         // Where it was at the start of this frame's move (near enough: bounces may have changed
         // its velocity since).
@@ -327,13 +339,14 @@ fn shred_balls_touching_spikes(
                 continue;
             };
 
-            if !is_player {
-                shredded.write(Shredded { ball });
-                // Once is enough.
-                break;
-            }
-
-            let bounce = if is_gravity_well {
+            let bounce = if !is_player {
+                // Only for this flight: `end_knockout_flights` (in `smash.rs`) puts the usual limit back.
+                if let Some(speed_limit) = &mut speed_limit {
+                    speed_limit.0 = speed_limit.0.max(ENEMY_SPEW_SPEED);
+                }
+                let turn = MAX_SPEW_TURN * (2.0 * fastrand::f32() - 1.0);
+                spew_out_enemy(closest_on_path, velocity.0, body, spikes_position, turn)
+            } else if is_gravity_well {
                 punch_out_of_well(closest_on_path, velocity.0, body, spikes_position)
             } else {
                 bounce_off_spikes(closest_on_path, velocity.0, body, spikes_position)
@@ -360,7 +373,7 @@ fn touch_on_path(
     touching.then_some(closest_on_path)
 }
 
-/// Where the yellow ball ends up after touching spikes and being thrown back out.
+/// Where a ball ends up after touching spikes and being thrown back out.
 #[derive(Debug)]
 struct Bounce {
     /// Just clear of the spikes, on the side it came from.
@@ -410,6 +423,25 @@ fn punch_out_of_well(
         velocity: sideways_velocity + away * WELL_PUNCH_SPEED,
         // Like a wall: only falling in costs a life, not grazing them on the way out.
         was_real_hit: speed_out < 0.0,
+    }
+}
+
+/// An enemy touched spikes at `closest_on_path`: back it out to just clear of them, and spew it out
+/// at `ENEMY_SPEW_SPEED`, `turn` radians to the side of straight out. How it came in doesn't matter.
+fn spew_out_enemy(
+    closest_on_path: Vec2,
+    velocity: Vec2,
+    body: &Body,
+    spikes_position: Vec2,
+    turn: f32,
+) -> Bounce {
+    let away = away_from_spikes(closest_on_path, velocity, spikes_position);
+
+    Bounce {
+        position: spikes_position + away * (body.radius + KILL_REACH + BACK_OUT_MARGIN),
+        velocity: Vec2::from_angle(turn).rotate(away) * ENEMY_SPEW_SPEED,
+        // Like a wall: only moving in costs a life, not grazing them on the way out.
+        was_real_hit: velocity.dot(away) < 0.0,
     }
 }
 
@@ -627,6 +659,45 @@ mod tests {
 
         assert!(punch.was_real_hit);
         assert!((punch.velocity - Vec2::new(-WELL_PUNCH_SPEED, 1000.0)).length() < 0.01);
+    }
+
+    #[test]
+    fn an_enemy_is_spewed_out_to_either_side_and_clear_of_the_spikes() {
+        let touch = SPIKES_AT + Vec2::new(0.0, TOUCHING - 1.0);
+        let falling_in = Vec2::new(0.0, -200.0);
+
+        for turn in [-MAX_SPEW_TURN, 0.0, MAX_SPEW_TURN] {
+            let spew = spew_out_enemy(touch, falling_in, &YELLOW, SPIKES_AT, turn);
+
+            assert!(spew.was_real_hit);
+            assert!((spew.velocity.length() - ENEMY_SPEW_SPEED).abs() < 0.1);
+            assert!((Vec2::Y.angle_to(spew.velocity) - turn).abs() < 1e-3);
+            // Even at the widest turn it isn't touching them again next frame.
+            let next_position = spew.position + spew.velocity / 144.0;
+            assert_eq!(
+                touch_on_path(spew.position, next_position, &YELLOW, SPIKES_AT),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_spewed_out_red_ball_escapes_the_strongest_well() {
+        // Red balls start deepest in the pull. Coasting straight out (the hardest way: a turned
+        // spew gets further), at a low frame rate, with a red ball's drag.
+        let dt = 1.0 / 60.0;
+        let red_drag = 2.5_f32;
+        let mut distance = 12.0 + KILL_REACH + BACK_OUT_MARGIN;
+        let mut speed_out = ENEMY_SPEW_SPEED;
+
+        while speed_out > 0.0 {
+            speed_out -= WELL.pull_at(distance) * dt;
+            speed_out *= (-red_drag * dt).exp();
+            distance += speed_out * dt;
+        }
+
+        // Far outside its point of no return (~125 pixels), so it can hold its own again.
+        assert!(distance > 500.0, "only got {distance} pixels out");
     }
 
     #[test]

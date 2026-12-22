@@ -38,10 +38,12 @@ pub struct LevelSetup {
     /// `reinforcements.rs`). `None`: they stay red. Green waves only come on the timer, so a
     /// level with them needs `timed_waves`.
     pub red_waves_before_green: Option<usize>,
+    /// How fast the waits between waves run: 1.2 brings 20% more waves in the same time.
+    pub wave_pace: f32,
     /// The share of enemies (0 to 1) in thinking caps (see `thinking_caps.rs`): of the level's own
     /// (rounded to whole balls), and the chance for each reinforcement.
     pub thinking_cap_share: f32,
-    /// The red spiky star that shreds any enemy touching it (see `spikes.rs`). `None`: no shredder.
+    /// The red spiky star that costs any ball touching it a life (see `spikes.rs`). `None`: no shredder.
     pub red_shredder: Option<SpikesPlace>,
     /// The magenta spiky stars that also pull every ball in (see `spikes.rs`). Empty: no
     /// gravity wells.
@@ -108,6 +110,10 @@ const TWO_WELLS_TURQUOISE_BALLS: &[Vec2] = &[Vec2::new(210.0, -345.0), Vec2::new
 /// chance at powerups, and with too few the player was stuck facing the heavy balls unpowered.
 const RED_WAVES_BEFORE_GREEN: usize = 5;
 
+const USUAL_WAVE_PACE: f32 = 1.0;
+/// The last five levels: waves come 20% more often (asked for by the user).
+const LATE_WAVE_PACE: f32 = 1.2;
+
 /// Level 7's gravity well: about 40% as strong as level 8's.
 const MILD_GRAVITY: f32 = 2.0e7;
 /// The gravity wells from level 8 on: felt everywhere, violent up close.
@@ -127,6 +133,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        wave_pace: USUAL_WAVE_PACE,
         thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
@@ -140,6 +147,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        wave_pace: USUAL_WAVE_PACE,
         thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
@@ -153,6 +161,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: NONE,
         timed_waves: false,
         red_waves_before_green: None,
+        wave_pace: USUAL_WAVE_PACE,
         thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
@@ -166,6 +175,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: NONE,
         timed_waves: true,
         red_waves_before_green: None,
+        wave_pace: USUAL_WAVE_PACE,
         thinking_cap_share: NO_THINKING_CAPS,
         red_shredder: None,
         gravity_wells: &[],
@@ -181,6 +191,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: USUAL_WAVE_PACE,
         thinking_cap_share: 0.1,
         red_shredder: None,
         gravity_wells: &[],
@@ -198,14 +209,15 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: LATE_WAVE_PACE,
         thinking_cap_share: 0.22,
         red_shredder: Some(SpikesPlace::AboveMiddle),
         gravity_wells: &[],
         player_start: PLAYER_START,
         intro: "Level 6\n\
-                The red shredder knocks out any enemy that touches it.\n\
+                The red shredder takes a life from any ball that touches it.\n\
                 Enemies steer clear of it, but a dazed ball can't: smash them in.\n\
-                It throws you back like a wall does, and that costs a life.",
+                It spews enemies out in a random direction, and throws you back.",
     },
     LevelSetup {
         red_balls: FOUR_RED_BALLS,
@@ -213,6 +225,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: LATE_WAVE_PACE,
         thinking_cap_share: 0.34,
         red_shredder: Some(SpikesPlace::AboveMiddle),
         gravity_wells: &[WellSetup {
@@ -221,8 +234,8 @@ pub const LEVELS: [LevelSetup; 10] = [
         }],
         player_start: PLAYER_START,
         intro: "Level 7\n\
-                The magenta gravity well pulls every ball in and shreds enemies.\n\
-                It punches you back out, but that costs a life.\n\
+                The magenta gravity well pulls every ball in.\n\
+                It spews them back out, but that costs a life.\n\
                 Keep thrusting to stay clear. Dazed balls can't fight it.",
     },
     LevelSetup {
@@ -231,6 +244,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: ONE_TURQUOISE_BALL,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: LATE_WAVE_PACE,
         thinking_cap_share: 0.46,
         // In opposite corners: the well on yellow's side, the shredder on the enemies'.
         red_shredder: Some(SpikesPlace::TopRightCorner),
@@ -251,6 +265,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: TWO_WELLS_TURQUOISE_BALLS,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: LATE_WAVE_PACE,
         thinking_cap_share: TWO_WELLS_THINKING_CAP_SHARE,
         // Level 8's shredder, turned into a second gravity well.
         red_shredder: None,
@@ -277,6 +292,7 @@ pub const LEVELS: [LevelSetup; 10] = [
         turquoise_balls: TWO_WELLS_TURQUOISE_BALLS,
         timed_waves: true,
         red_waves_before_green: Some(RED_WAVES_BEFORE_GREEN),
+        wave_pace: LATE_WAVE_PACE,
         thinking_cap_share: TWO_WELLS_THINKING_CAP_SHARE,
         red_shredder: None,
         gravity_wells: &[

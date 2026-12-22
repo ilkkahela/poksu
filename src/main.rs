@@ -15,7 +15,7 @@
 //! - `levels`    – the ten levels: what each one has and where, its intro text, lives between levels
 //! - `face`      – silly faces that slide toward where a ball is going
 //! - `smash`     – hard hits from the yellow ball knock red balls back and daze them
-//! - `spikes`    – spiky stars fixed in place that knock out any ball touching them
+//! - `spikes`    – spiky stars fixed in place that cost any ball touching them a life
 //! - `explosions` – a ball that loses a life bursts into particles
 //! - `meteor_trail` – a fiery tail behind the yellow ball when it's fast enough for a violent hit
 //! - `powerups`  – knocked-out enemies sometimes drop a powerup that makes the yellow ball heavier

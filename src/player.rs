@@ -3,6 +3,7 @@
 
 use bevy::prelude::*;
 
+use crate::arena::Arena;
 use crate::face::Eyes;
 use crate::game::{GameState, Lives};
 use crate::levels::{Level, PlayerLives};
@@ -11,8 +12,11 @@ use crate::physics::{Body, PhysicsStep, Steering, Thruster};
 
 // Tuning knobs. The physics has no top speed: a ball settles where acceleration and drag balance
 // out, at ACCELERATION / DRAG pixels per second. So the player's drag is set from the top speed.
-// Compared to a red ball (mass 1.315, top speed 1162), the player is about 2.4× as heavy and 43% faster.
+// Compared to a red ball (mass 1.4465, top speed 1278), the player is about 2.2× as heavy and 30% faster.
 const RADIUS: f32 = 18.0;
+/// Powerups grow the yellow ball until its diameter is this share of the arena's height (asked for
+/// by the user), and no further.
+const MAX_SHARE_OF_ARENA_HEIGHT: f32 = 0.25;
 /// The player's mass at the start of each level: 10% less than the 3.564 it had (asked for by the
 /// user), which was 10% more than 3.24. Powerups raise it (see `powerups.rs`).
 pub const MASS: f32 = 3.2076;
@@ -40,6 +44,18 @@ impl Plugin for PlayerPlugin {
 
 #[derive(Component)]
 pub struct Player;
+
+/// The biggest radius the yellow ball can grow to in this arena.
+pub fn max_radius(arena: &Arena) -> f32 {
+    // A share of the full height for the diameter is the same share of half the height for the radius.
+    arena.half_size.y * MAX_SHARE_OF_ARENA_HEIGHT
+}
+
+/// Whether the yellow ball is as big as it gets: powerups do nothing for it any more, and no more
+/// waves of reinforcements come.
+pub fn is_full_grown(player_body: &Body, arena: &Arena) -> bool {
+    player_body.radius >= max_radius(arena)
+}
 
 fn spawn_player(
     level: Res<Level>,

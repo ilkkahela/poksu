@@ -1041,7 +1041,7 @@ mod tests {
             velocity: Vec2::ZERO,
             radius: 12.0,
             drag: 2.5,
-            max_acceleration: 2904.0,
+            max_acceleration: 3194.4,
         }
     }
 
@@ -1202,8 +1202,9 @@ mod tests {
         // far enough ahead to get in its way.
         let yellow = yellow_ball(Vec2::new(-600.0, 0.0), Vec2::new(1000.0, 0.0));
         let target = target(Vec2::new(300.0, 100.0), yellow, Vec2::X);
-        // It goes for the spot right in front of the yellow ball, on its line, to hit it head-on.
-        assert!(target.y.abs() < 5.0, "target {target}");
+        // It goes for a spot in front of the yellow ball to hit it head-on: straight on, or with the
+        // gentlest slant of `HEAD_ON_SLANTS` (0.3 rad: about 9 pixels off the yellow ball's line).
+        assert!(target.y.abs() < 10.0, "target {target}");
         assert!(target.x > -300.0 && target.x < 300.0, "target {target}");
     }
 

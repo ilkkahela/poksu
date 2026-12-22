@@ -159,7 +159,8 @@ fn knockout_speed_limit(player_mass: f32) -> f32 {
     adversary::SPEED_LIMIT * growth
 }
 
-/// A smashed red ball's raised speed limit lasts only for the flight the smash started: once it
+/// A smashed red ball's raised speed limit (or one spewed out by spikes, see `spikes.rs`) lasts only
+/// for that one flight: once it
 /// has slowed down to its usual limit, that one applies again.
 fn end_knockout_flights(mut red_balls: Query<(&Velocity, &mut SpeedLimit), With<RedBall>>) {
     for (velocity, mut speed_limit) in &mut red_balls {

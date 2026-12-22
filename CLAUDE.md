@@ -13,7 +13,7 @@ Balls bounce off each other and the walls (no spin, no friction).
 A hard hit from yellow smashes a red ball: extra knockback and a daze, so it can be driven into a wall.
 A ball that loses a life bursts into particles; knocked-out enemies sometimes drop a powerup that makes
 yellow heavier and bigger (green drops a stronger one, turquoise always drops a huge one). Two small spiky stars sit fixed above
-and below the middle (in opposite corners on levels 8 and 9) and knock out any enemy that touches them: a red "shredder" (it throws yellow back
+and below the middle (in opposite corners on levels 8 and 9) and cost any ball that touches them a life (enemies are spewed out in a random direction): a red "shredder" (it throws yellow back
 like a wall, for one life), and a magenta one that is also a gravity well pulling every ball in (on level 9 both are wells)
 (inverse square: felt everywhere, violent up close; it punches yellow violently back out, for one life). Enemies steer around them, so the player has to smash them in. Clear times and near-miss messages keep you playing.
 From level 5 some enemies wear a thinking cap (a mortarboard; 10% on level 5 up to 60% on levels 9 and 10): they're brighter,
@@ -82,7 +82,7 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
 | `src/powerups.rs` | `DropsPowerup` on enemies; floating powerups (`Powerup`: `kind`, `resting_place` public, for guards); yellow picks them up and gets heavier and bigger |
 | `src/meteor_trail.rs` | `MeteorTrail`: fiery ember tail behind yellow while it's fast enough for a kicked hit. Purely cosmetic |
 | `src/reinforcements.rs` | When only heavy balls are left, red balls materialize (grow in under a closing ring); timed waves, green waves |
-| `src/spikes.rs` | `Spikes`: fixed spinning spiky stars (custom star mesh); touching one shreds an enemy (`Shredded`, all lives lost) and throws yellow back for one life. The magenta one is also a `GravityWell` |
+| `src/spikes.rs` | `Spikes`: fixed spinning spiky stars (custom star mesh); touching one costs any ball one life and throws it back out (enemies in a random direction). The magenta one is also a `GravityWell` |
 | `src/random.rs` | `standard_normal()` (Box-Muller over `fastrand`), for normally distributed randomness. Unit test |
 | `src/thinking_caps.rs` | `ThinkingCap` (an enemy that plans, with one extra hit): handing them out per level, the cap look (observers), brighter color |
 | `src/tactics.rs` | `plan_moves`: how thinking caps plan (predict yellow and every enemy, earliest reachable strike, head-on (slanted toward yellow's danger), meeting a yellow that charges at it, charge a zooming yellow, ambushes on yellow's routes, guarding a powerup, coordinate, when to punch), `settle_at`. Unit tests |
@@ -100,7 +100,7 @@ Each module is one Bevy plugin, registered in `src/main.rs` (except `random.rs`,
    `smash_red_balls`, `end_knockout_flights`, `jolt_heavy_balls`, `stun_heavy_balls`, `wear_off_daze`, `draw_dizzy_stars`, `explode_on_lost_life`, `move_particles`,
    `drop_powerups` → `float_powerups` → `collect_powerups` → `draw_powerup_rings`, and (only while `Playing`) `lose_lives` (in the `LoseLives` set) → `end_round_when_a_side_is_gone`
    `drop_embers` → `burn_out_embers`,
-   `shred_balls_touching_spikes` (`.before(LoseLives)`), `spin_spikes`, `draw_gravity_well_rings`, `update_hud`,
+   `throw_balls_off_spikes` (`.before(LoseLives)`), `spin_spikes`, `draw_gravity_well_rings`, `update_hud`,
    `remember_routes`, `remember_dodges`, `remember_turns` (only while `Playing`),
    and `count_down_to_next_wave` → `decide_on_wave.pipe(send_in_wave)` → `materialize` → `draw_materializing_rings`
 
@@ -154,8 +154,8 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 |---|---|---|---|---|
 | Count | 1 | per level: 2 (level 1), else 4 | per level: 0, 1 (level 3), 2 (4+) | per level: 1 (5–8), 2 (9) |
 | Look | yellow, radius 18, `Eyes::Googly` | red, radius 12, `Eyes::Beady` (small solid black dot eyes, angry eyebrows) | green, radius 30, `Eyes::Beady` | turquoise, radius 40, `Eyes::Beady` |
-| Mass | 3.2076 (grows with powerups) | 1.315 | 18.48 | 41.58 |
-| Acceleration / drag | 3620.925 / ~2.18 (`DRAG` = `ACCELERATION` / `TOP_SPEED`; top speed 1663.2 px/s) | 2904 / 2.5 (top speed 1162 px/s) | 1234.2 / 2.5 (top speed 494 px/s) | 726 / 2.5 (top speed 290 px/s) |
+| Mass | 3.2076 (grows with powerups) | 1.4465 | 18.48 | 41.58 |
+| Acceleration / drag | 3620.925 / ~2.18 (`DRAG` = `ACCELERATION` / `TOP_SPEED`; top speed 1663.2 px/s) | 3194.4 / 2.5 (top speed 1278 px/s) | 1234.2 / 2.5 (top speed 494 px/s) | 726 / 2.5 (top speed 290 px/s) |
 | Bounciness | 0.75 | 0.9 | 0.5 | 0.4 |
 | Lives | 5 per run, carried between levels, +3 per cleared level | 2 each (+ a thinking cap's hit) | 2 each (+ cap) | 2 (+ cap) |
 | Powerup drop | – | 40.5%, `Heavier` (×1.1125 mass) | 54%, `MuchHeavier` (×1.28125 mass) | 100%, `Huge` (×1.5625 mass) |
@@ -184,8 +184,12 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   shrank ~5% (more thrust); at an intense well yellow's is ~123 → ~118 px. The tactics test "a fast yellow
   ball is met head-on" now starts yellow at x = −600 (was −400): the faster yellow got to the meeting point
   before the red could line up, and it charged instead. Measurements below are from before.
-- Balance: the player is about 2.4× as heavy and 43% faster than each red ball, so it hits far
-  harder (about 5× the kinetic energy at top speed). The green ball is the opposite: 5.8× as heavy
+- Red balls stronger (asked for by the user): mass, acceleration and top speed +10% (1.315 → 1.4465, 2904 →
+  3194.4, 1162 → 1278 px/s; drag kept). Shoving force 3819 → 4621. The smash threshold and `SPEED_LIMIT` were left
+  alone. At an intense well its point of no return shrank ~131 → ~125 px and its keep-out distance ~208 → ~198 px.
+  Measurements below are from before.
+- Balance: the player is about 2.2× as heavy and 30% faster than each red ball, so it hits far
+  harder (about 3.8× the kinetic energy at top speed). The green ball is the opposite: 5.8× as heavy
   as the player, so yellow bounces off it, and its thrust force (mass × acceleration = 22810) beats a
   fresh yellow's (11610) in a head-on shoving match until yellow has about twice its mass (a huge and
   a big pickup, ×2.00 → 23250; a huge and two small ones, ×1.93 → 22460, fall just short).
@@ -226,7 +230,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
      - `Obstacle::spikes` (every enemy, per `Spikes`): margin `spike_margin`, avoidance `spike_avoidance`.
        Keep-out distance: `KILL_REACH + radius`; for a `GravityWell` at least
        `well.point_of_no_return(max_acceleration × well_thrust_share)` (where the pull takes that share of
-       its thrust; at levels 8–10: red ~208 px, green ~285, turquoise ~371; ~5% less than before every
+       its thrust; at levels 8–10: red ~198 px, green ~285, turquoise ~371; ~5% less than before every
        ball's acceleration went up 10%). Why not the full-thrust point
        of no return: heavy balls kept there were knocked in by each other's pops (a green died in all 3
        test runs). Red's 0.4 offsets its bigger thrust, which alone would have shrunk its zone to ~186 px.
@@ -291,18 +295,16 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   and lose lives. No balls exist during `GetReady` (the level's spikes do).
 - Entering `Playing` spawns the balls (`spawn_player`, `spawn_adversaries` run `OnEnter(Playing)`).
   Exiting `Won` / `Lost` runs `clear_arena`, which despawns every `Body`.
-- `lose_lives` reads `WallHit` (`Damage::OneLife`, ignored while `Recovering`) and `Shredded`
-  (`Damage::AllLives`, even while `Recovering`); a ball already at 0 lives this frame is skipped so it
+- `lose_lives` reads `WallHit` (walls and spikes alike; ignored while `Recovering`); a ball already at 0 lives this frame is skipped so it
   can't explode twice. Balls with `Lives` lose a life, except that a wall hit on a `ThinkingCap` wearer
   removes the cap instead (lives unchanged, `LifeLost` still sent for the small explosion, `Recovering` as usual;
-  its color goes back to regular, not darker). Spikes take everything, cap or not.
+  its color goes back to regular, not darker).
   At zero they despawn. Otherwise an adversary's color is mixed `DAMAGE_DARKENING` (30%) of the way toward
   black (the yellow ball always stays yellow, at the user's request; its lives show in the HUD): clearly darker, still recognizably red (each ball has its own material for this). Don't use
   `Luminance::darker` here: it subtracts a fixed amount of lightness and turns red nearly black.
-  Every survivor gets `Recovering` (`Recovering::after_hit`) and can't lose another life meanwhile (spikes
-  aside): yellow for `PLAYER_RECOVERY_TIME` (1.6 s; walls and both spikes alike), blinking; an enemy for
-  `ADVERSARY_RECOVERY_TIME` (0.4 s), without blinking (the user asked for both; it was 0.7 s, then 1.05 s,
-  for every ball, all blinking). `recover_from_hits` ticks the timer and does yellow's blink.
+  Every survivor gets `Recovering` (`Recovering::after_hit`) and can't lose another life meanwhile: yellow for `PLAYER_RECOVERY_TIME` (1.6 s; walls and both spikes alike), blinking; an enemy for
+  `ADVERSARY_RECOVERY_TIME` (0.2 s; 0.4 until the user halved it), without blinking (the user asked for both;
+  it was 0.7 s, then 1.05 s, for every ball, all blinking). `recover_from_hits` ticks the timer and does yellow's blink.
 - Every lost life also sends `LifeLost { position, radius, color, knocked_out, drops_powerup }`
   (for the explosions and powerup drops).
 - `end_round_when_a_side_is_gone`: no `Player` → `Lost`; no `Adversary` left (all red and heavy balls gone) → `Won`.
@@ -409,13 +411,17 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   `Body.mass` by the boost (compounding), and grows it at constant density: `Body.radius` and
   `Transform.scale` (x, y) × √boost, so disc area tracks mass. The scale grows the face too.
   Heavier doesn't mean slower (thrust is acceleration, not force); it hits harder and shoves harder.
+- Size cap (asked for by the user): yellow grows until its diameter is `MAX_SHARE_OF_ARENA_HEIGHT` (25%) of the
+  arena's height (`player::max_radius`: 112.5 px in the 1600×900 arena, ~39× the starting mass). The powerup that
+  reaches it gives only the mass that still fits (`grow`, unit test). After that, picking one up removes it but
+  does nothing, and the waves stop (see Reinforcements).
 - Powerups are not `Body`s: balls pass over them. They last until the round ends; `clear_powerups`
   runs on exit from `Won` / `Lost`, like `clear_arena`. Mass and size reset with the new player each round.
 
 ## Meteor trail (`src/meteor_trail.rs`)
 
 - Shows the player when a hit will be violent: while a ball with `MeteorTrail` (only yellow; reds
-  cruise at up to 1162 px/s and would always have one) goes ≥ `physics::MIN_KICK_SPEED` (350; a fresh
+  cruise at up to 1278 px/s and would always have one) goes ≥ `physics::MIN_KICK_SPEED` (350; a fresh
   yellow smashes red from ~406), `drop_embers` drops `Ember` mesh entities along the path covered since last frame,
   one every `EMBER_SPACING` (4) px of travel (distance-based, so frame-rate independent). Each lands up
   to `EMBER_SCATTER` × radius to the side and drifts sideways. Size grows from `MIN_EMBER_SIZE` (0.35) to
@@ -453,6 +459,10 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
     tops the red reinforcements on the field up to `wave_cap` at most, even below the floor (the user
     chose this: with 3 left, the third wave brings 1; unit test); a green wave nothing while `MAX_GREEN_REINFORCEMENTS` (2)
     green reinforcements are around. A wave that would bring nobody is skipped and doesn't count.
+  - `LevelSetup.wave_pace`: both waits run this much faster: `LATE_WAVE_PACE` (1.2) on levels 6–10, so
+    waves come 20% more often there (asked for by the user; effectively 1.25 s and 4.2–8.3 s), 1 before. Unit test.
+  - No more waves once yellow is full-grown (`player::is_full_grown`, see Powerups; asked for by the user):
+    the waits stand still. Balls already materializing still land. Unit test.
   - Waves only come while one of the level's own heavy balls stands (`With<HeavyBall>,
     Without<Reinforcement>`): with green reinforcements counting, the waves could never stop.
 - `Reinforcement::{Red, Green}` is a component on every reinforcement, while materializing and after
@@ -722,13 +732,17 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
 - Look: a 12-point star mesh (`star_mesh`: a triangle fan from the center; positions, normals and UVs,
   tips at `OUTER_RADIUS` 17, dips at `INNER_RADIUS` 10; halved at the user's request), with a darker
   core child on top. z −0.2, under the balls. `spin_spikes` turns them slowly (`SPIN_SPEED` 0.6 rad/s), purely for show.
-- `shred_balls_touching_spikes`: a `Body` touches spikes when the stretch it moved this frame
+- `throw_balls_off_spikes`: a `Body` touches spikes when the stretch it moved this frame
   (`touch_on_path`: `closest_point_on_segment` from position − velocity × dt to position, not just the
   end point: near the well balls get fast enough to skip over the spikes between frames) comes closer
   than its radius + `KILL_REACH` (14, a bit inside the tips). Then:
-  - enemies (any spikes): `Shredded { ball }`; `lose_lives` takes all its lives (explosion,
-    knockout count, powerup drop as usual);
-  - the yellow ball is never shredded (the user asked: no insta-kill). Both throw it back out to
+  - enemies (any spikes): `spew_out_enemy` throws it out at `ENEMY_SPEW_SPEED` (3500 px/s; a red's `SpeedLimit`
+    is raised for that flight, since at 2500 reds fell back into level 8's well at 60 fps) in a random
+    direction within `MAX_SPEW_TURN` (60°) of straight out (further round it would skim or cross the
+    spikes), and it costs one life (or the cap) like a wall. Asked for by the user; spikes used to
+    knock enemies out at once, whatever lives they had, so older measurements of enemies "shredded" or
+    lost in a well are from before;
+  - the yellow ball: both throw it back out to
     just clear of the spikes (`BACK_OUT_MARGIN` 1 px past touching: exactly at touching distance,
     the next frame's path check counted it as touching again through rounding and re-threw it in
     place, pinned for 0.4 s), on the side its path came closest from (`away_from_spikes`; straight
@@ -758,7 +772,7 @@ Anything that steers a body goes before `PhysicsStep`; anything that reacts to t
   mass, like gravity. The strength comes from the level: 2×10⁷ on level 7 (`MILD_GRAVITY`), 5×10⁷ on
   level 8 (`INTENSE_GRAVITY`). With 5×10⁷: 1000 px: 50 px/s²; 300 px: 560; 100 px: 5000; 30 px: 55,000.
   `GravityWell::point_of_no_return(thrust)` = √(gravity / thrust), where the pull equals the thrust
-  (at 5×10⁷: yellow ~118 px, red ~131, green ~201, turquoise ~262). Unit tests (inverse square; pull at the point of no return).
+  (at 5×10⁷: yellow ~118 px, red ~125, green ~201, turquoise ~262). Unit tests (inverse square; pull at the point of no return).
   Measured: yellow with no input is pulled in from its start in ~2.2 s (level 8 with the well below the middle; ~1.2 s from the corner well). With yellow held
   in a corner for 10 s (4 runs) no enemy died in the well (after the AI changes above); dazed reds
   still fall in. `draw_gravity_well_rings` (the user asked for subtler rings that still show the inverse-square

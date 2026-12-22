@@ -58,14 +58,14 @@ const START_SCATTER: f32 = 25.0;
 const MAX_START_SCATTER: f32 = 50.0;
 
 // Smaller, lighter and slower than the player (see `player.rs`), but bouncier.
-// Top speed: ACCELERATION / DRAG = 1162 pixels per second.
+// Top speed: ACCELERATION / DRAG = 1278 pixels per second.
 pub const RADIUS: f32 = 12.0;
 /// What makes its hits hurt (punch is mass: a heavier ball at the same speed carries more momentum
-/// into a hit). Raised twice at the user's request, by 20% each time: 0.913, 1.096, now 1.315.
-const MASS: f32 = 1.315;
-/// 10% more than the 2640 it had, for a 10% higher top speed (asked for by the user, for every
-/// ball), which was 20% more than 2200 (also asked for): quicker off the mark, and faster.
-const ACCELERATION: f32 = 2904.0;
+/// into a hit). Raised at the user's request, by 20%, 20% and 10%: 0.913, 1.096, 1.315, now 1.4465.
+const MASS: f32 = 1.4465;
+/// Raised at the user's request, by 20%, 10% and 10%: 2200, 2640, 2904, now 3194.4. With the drag
+/// left alone, the top speed rises just as much: quicker off the mark, and faster.
+const ACCELERATION: f32 = 3194.4;
 const DRAG: f32 = 2.5;
 const BOUNCINESS: f32 = 0.9;
 const LIVES: u32 = 2;

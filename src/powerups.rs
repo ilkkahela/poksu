@@ -9,15 +9,17 @@
 //!
 //! Picking one up makes the yellow ball heavier, and bigger to match: its disc area grows in step
 //! with its mass. Heavier doesn't mean slower (thrust gives acceleration, not force), but every hit
-//! it lands pushes enemies harder, and it can win shoving matches it used to lose.
+//! it lands pushes enemies harder, and it can win shoving matches it used to lose. Once it's as big
+//! as it gets (see `player::max_radius`), picking one up does nothing.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::prelude::*;
 
+use crate::arena::Arena;
 use crate::game::{GameState, LifeLost};
 use crate::physics::{Body, PhysicsStep};
-use crate::player::Player;
+use crate::player::{self, Player};
 use crate::random::standard_normal;
 
 /// The kinds of powerup, from weakest to strongest (so a stronger one compares greater).
@@ -258,8 +260,9 @@ fn random_wander_velocity(position: Vec2) -> Vec2 {
 /// so Bevy needs to be told they can't overlap.
 type PlayerNotPowerup = (With<Player>, Without<Powerup>);
 
-/// The yellow ball picks up every powerup it touches, and gets heavier and bigger.
+/// The yellow ball picks up every powerup it touches, and gets heavier and bigger, up to its full size.
 fn collect_powerups(
+    arena: Res<Arena>,
     player: Option<Single<(&mut Transform, &mut Body), PlayerNotPowerup>>,
     powerups: Query<(Entity, &Powerup, &Transform)>,
     mut commands: Commands,
@@ -277,17 +280,29 @@ fn collect_powerups(
             continue;
         }
 
-        let mass_boost = powerup.kind.mass_boost();
-        player_body.mass *= mass_boost;
-
-        // Same density, so disc area grows with mass, and the radius with its square root.
-        // Scaling the ball's transform scales its face along with it.
-        let growth = mass_boost.sqrt();
-        player_body.radius *= growth;
-        player_transform.scale *= Vec3::new(growth, growth, 1.0);
+        // A full-grown ball still picks it up, but gains nothing.
+        if !player::is_full_grown(&player_body, &arena) {
+            let mass_boost = powerup.kind.mass_boost();
+            let growth = grow(&mut player_body, mass_boost, player::max_radius(&arena));
+            // Scaling the ball's transform scales its face along with it.
+            player_transform.scale *= Vec3::new(growth, growth, 1.0);
+        }
 
         commands.entity(entity).despawn();
     }
+}
+
+/// Makes a ball `mass_boost` times heavier, and bigger to match, but no bigger than `max_radius`:
+/// the last powerup before that only gives the mass that still fits. Returns how many times bigger
+/// its radius got.
+fn grow(body: &mut Body, mass_boost: f32, max_radius: f32) -> f32 {
+    // Same density, so disc area grows with mass, and the radius with its square root.
+    let new_radius = (body.radius * mass_boost.sqrt()).min(max_radius);
+    let growth = new_radius / body.radius;
+
+    body.radius = new_radius;
+    body.mass *= growth * growth;
+    growth
 }
 
 fn draw_powerup_rings(
@@ -327,5 +342,38 @@ impl Powerup {
             next_wander: Timer::from_seconds(WANDER_INTERVAL, TimerMode::Repeating),
             dropped_at_seconds: 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_player_grows_in_step_with_its_mass_up_to_a_quarter_of_the_arenas_height() {
+        let arena = Arena {
+            half_size: Vec2::new(800.0, 450.0),
+        };
+        let max_radius = player::max_radius(&arena);
+        // 225 pixels across, in an arena 900 high.
+        assert_eq!(max_radius, 112.5);
+
+        let mut body = Body {
+            radius: 50.0,
+            mass: 10.0,
+            drag: 0.0,
+            bounciness: 0.0,
+        };
+        // Room to spare: four times the mass, twice the radius.
+        let growth = grow(&mut body, 4.0, max_radius);
+        assert!((growth - 2.0).abs() < 1e-5);
+        assert!((body.mass - 40.0).abs() < 1e-3);
+        assert!(!player::is_full_grown(&body, &arena));
+
+        // Only 12.5% more radius fits: it gets just the mass that goes with that.
+        let growth = grow(&mut body, 4.0, max_radius);
+        assert!((growth - 1.125).abs() < 1e-5);
+        assert!((body.mass - 40.0 * 1.125 * 1.125).abs() < 1e-3);
+        assert!(player::is_full_grown(&body, &arena));
     }
 }

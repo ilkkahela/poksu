@@ -18,7 +18,8 @@
 //!
 //! The field never fills up, though. A wave only tops the red balls up to the wave cap, and brings
 //! no green ball while `MAX_GREEN_REINFORCEMENTS` are still around. And waves only come while one
-//! of the level's own heavy balls stands: knock those out, and only the stragglers are left.
+//! of the level's own heavy balls stands: knock those out, and only the stragglers are left. They
+//! also stop once the yellow ball is as big as it gets: it has no use for more powerups.
 
 use bevy::prelude::*;
 
@@ -43,7 +44,8 @@ const RED_WAVE_FLOORS: [usize; 3] = [1, 3, 4];
 /// `wave_cap`.
 const CAP_AT_START_MASS: f32 = 4.0;
 /// After the first wave, on levels with timed waves, the next one comes after a random wait
-/// between these two, in seconds (any length in between equally likely).
+/// between these two, in seconds (any length in between equally likely). Shorter on levels with a
+/// faster `wave_pace`.
 const MIN_WAVE_INTERVAL: f32 = 5.0;
 const MAX_WAVE_INTERVAL: f32 = 10.0;
 /// A green wave brings this many green balls,
@@ -157,10 +159,13 @@ type RedOrArriving = Or<(With<RedBall>, With<Materializing>)>;
 
 /// Runs the two waits for the next wave: the short one while the red balls are all gone (only
 /// before a red wave: green waves come on the timer alone), and from the first wave on, the timer.
+/// Both run at the level's `wave_pace`.
 fn count_down_to_next_wave(
     time: Res<Time>,
     level: Res<Level>,
+    arena: Res<Arena>,
     mut waves: ResMut<Waves>,
+    player: Option<Single<&Body, With<Player>>>,
     levels_own_heavy_balls: Query<(), LevelsOwnHeavyBall>,
     reds_and_arriving: Query<(), RedOrArriving>,
 ) {
@@ -168,18 +173,23 @@ fn count_down_to_next_wave(
     if levels_own_heavy_balls.is_empty() {
         return;
     }
+    // They also bring powerups, which do nothing for a full-grown player: no more then, either.
+    if player.is_some_and(|body| player::is_full_grown(&body, &arena)) {
+        return;
+    }
 
     let setup = level.setup();
+    let time_passed = time.delta().mul_f32(setup.wave_pace);
     let next_is_red = next_wave_kind(waves.called, setup) == Reinforcement::Red;
     if next_is_red && reds_and_arriving.is_empty() {
-        waves.countdown_without_reds.tick(time.delta());
+        waves.countdown_without_reds.tick(time_passed);
     } else {
         // Start over: the next wait for reinforcements is a full one.
         waves.countdown_without_reds.reset();
     }
 
     if setup.timed_waves && waves.called > 0 {
-        waves.wave_timer.tick(time.delta());
+        waves.wave_timer.tick(time_passed);
     }
 }
 
@@ -440,5 +450,58 @@ mod tests {
         // From level 5 on: five red waves, then green ones.
         assert_eq!(next_wave_kind(4, level_5), Reinforcement::Red);
         assert_eq!(next_wave_kind(5, level_5), Reinforcement::Green);
+    }
+
+    /// Runs the waits for 9 seconds, one second a frame, in a round where the first wave has come
+    /// and the next is a long way off. Returns how much of the wait for it has passed, in seconds.
+    fn wait_passed_after_9_seconds(level: usize, player_radius: f32) -> f32 {
+        let mut world = World::new();
+        world.insert_resource(Time::<()>::default());
+        world.insert_resource(Level(level));
+        world.insert_resource(Arena {
+            half_size: Vec2::new(800.0, 450.0),
+        });
+        world.insert_resource(Waves {
+            called: 1,
+            wave_timer: Timer::from_seconds(20.0, TimerMode::Once),
+            ..default()
+        });
+        world.spawn((
+            Player,
+            Body {
+                radius: player_radius,
+                mass: player::MASS,
+                drag: player::DRAG,
+                bounciness: 0.0,
+            },
+        ));
+        world.spawn(green_ball(Vec2::ZERO));
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(count_down_to_next_wave);
+        for _ in 0..9 {
+            world
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs(1));
+            schedule.run(&mut world);
+        }
+        world.resource::<Waves>().wave_timer.elapsed_secs()
+    }
+
+    #[test]
+    fn waves_come_20_percent_more_often_on_the_last_five_levels() {
+        for level in 4..=5 {
+            assert!((wait_passed_after_9_seconds(level, 18.0) - 9.0).abs() < 1e-3);
+        }
+        for level in 6..=10 {
+            assert!((wait_passed_after_9_seconds(level, 18.0) - 9.0 * 1.2).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn no_more_waves_once_the_player_is_full_grown() {
+        // A quarter of the 900 pixels of height: 225 across.
+        assert_eq!(wait_passed_after_9_seconds(6, 112.5), 0.0);
+        assert!(wait_passed_after_9_seconds(6, 112.0) > 0.0);
     }
 }
